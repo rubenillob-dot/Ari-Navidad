@@ -14,6 +14,9 @@ import { MinigameGrinchHeist } from './modules/minigame4.js';
 import { MinigameTwitchShowdown } from './modules/minigame5.js';
 import { ChristmasRoulette } from './modules/roulette.js';
 import { twitchChat } from './modules/twitch-chat.js';
+import { enhanceLegacyChatPanels } from './modules/live-chat-panel.js';
+import { GameHost } from './modules/game-engine.js';
+import { gameRegistry } from './modules/game-registry.js';
 
 // Central Application State
 const appState = {
@@ -173,6 +176,18 @@ function initApp() {
     showMinigameVictoryModal(winData);
   });
 
+  // 8. Initialize Modular Arcade Host for Games 06-25 (Zero-Leak Lifecycle + LiveChatPanel)
+  const gameHost = new GameHost({
+    appState,
+    onVictory: (winData) => {
+      showMinigameVictoryModal(winData);
+    }
+  });
+  gameHost.initDOM();
+
+  // Enhance Legacy Chat Docks (Minigames 1-5) with Auto-Simulation & live status sync
+  enhanceLegacyChatPanels();
+
   // Expose minigame instances and global bridges
   window.ariKaraokeInstance = minigame2;
   window.ariRouter = router;
@@ -182,6 +197,8 @@ function initApp() {
   window.ariMinigame4 = minigame4;
   window.ariMinigame5 = minigame5;
   window.ariRoulette = roulette;
+  window.ariGameHost = gameHost;
+  window.ariGameRegistry = gameRegistry;
 
   // Always redraw wheel when switching to roulette view
   router.onViewChange((viewKey) => {
@@ -305,53 +322,211 @@ function initApp() {
     };
   }
 
-  // Global direct access bridge
-  window.ariPlayMinigame = (num) => {
-    if (num === 1) startMinigameAction();
-    else if (num === 2) startMinigame2Action();
-    else if (num === 3) startMinigame3Action();
-    else if (num === 4) startMinigame4Action();
-    else if (num === 5) startMinigame5Action();
+  // Open any of the 25 catalog minigames with deterministic teardown & mounting
+  const openCatalogGame = (numOrId) => {
+    const meta = typeof numOrId === 'number' || /^\d+$/.test(String(numOrId))
+      ? gameRegistry.getByNumber(Number(numOrId))
+      : gameRegistry.getById(String(numOrId));
+
+    if (!meta) return;
+
+    if (meta.legacyViewKey) {
+      if (meta.number === 1) startMinigameAction();
+      else if (meta.number === 2) startMinigame2Action();
+      else if (meta.number === 3) startMinigame3Action();
+      else if (meta.number === 4) startMinigame4Action();
+      else if (meta.number === 5) startMinigame5Action();
+      return;
+    }
+
+    audio.playClick();
+    router.navigateTo('arcade-host');
+    const GameClass = gameRegistry.getGameClass(meta.id);
+    gameHost.mountGame(meta, GameClass);
   };
 
-  // View change safety hook: cancel any active timers and music when leaving minigames
-  router.onViewChange((newViewKey) => {
-    if (newViewKey !== 'minigame1' && minigame1) {
+  // Global direct access bridges (all 25 games)
+  window.ariPlayMinigame = (numOrId) => {
+    openCatalogGame(numOrId);
+  };
+  window.ariOpenGame = (gameId) => {
+    openCatalogGame(gameId);
+  };
+
+  // Prev / Next Game Quick Switcher inside #view-arcade-host
+  const btnPrevArcade = document.getElementById('arcade-btn-prev-game');
+  const btnNextArcade = document.getElementById('arcade-btn-next-game');
+  if (btnPrevArcade) {
+    btnPrevArcade.onclick = (e) => {
+      e.preventDefault();
+      const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
+      const prevNum = curNum <= 1 ? 25 : curNum - 1;
+      openCatalogGame(prevNum);
+    };
+  }
+  if (btnNextArcade) {
+    btnNextArcade.onclick = (e) => {
+      e.preventDefault();
+      const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
+      const nextNum = curNum >= 25 ? 1 : curNum + 1;
+      openCatalogGame(nextNum);
+    };
+  }
+
+  // Render Lobby Selector for Games 06-25 with Category Filters & Live Search
+  const setupArcadeCatalogUI = () => {
+    const gridEl = document.getElementById('arcade-catalog-grid');
+    const filtersEl = document.getElementById('arcade-filter-pills');
+    const searchInput = document.getElementById('arcade-catalog-search');
+    const progressEl = document.getElementById('arcade-catalog-progress');
+    if (!gridEl) return;
+
+    let activeCategory = 'Todos';
+    let searchQuery = '';
+
+    const updateProgressBadge = () => {
+      if (!progressEl) return;
+      const activeCount = gameRegistry.getImplementedCount();
+      const total = gameRegistry.getAll().length;
+      const readySlots = total - activeCount;
+      progressEl.textContent = readySlots > 0
+        ? `⚡ ${activeCount} / ${total} Activos · ${readySlots} Motores Listos`
+        : `🏆 ${total} / ${total} Minijuegos Activos`;
+    };
+
+    const renderGrid = () => {
+      const q = twitchChat.normalizePhrase(searchQuery);
+      const games = gameRegistry.getAll().filter((g) => g.number >= 6).filter((g) => {
+        if (activeCategory !== 'Todos' && g.category !== activeCategory) return false;
+        if (!q) return true;
+        const haystack = twitchChat.normalizePhrase(
+          `${g.number} ${g.title} ${g.subtitle} ${g.category} ${g.description} ${(g.keywords || []).join(' ')}`
+        );
+        return haystack.includes(q);
+      });
+
+      gridEl.innerHTML = '';
+      if (games.length === 0) {
+        gridEl.innerHTML = `
+          <div class="arcade-catalog-empty">
+            <span>❄️</span>
+            <p>No hay minijuegos que coincidan con ese filtro.</p>
+          </div>
+        `;
+        return;
+      }
+
+      games.forEach((g) => {
+        const card = document.createElement('article');
+        const btnClass = g.accent === 'pink'
+          ? 'fn-btn-pink'
+          : (g.accent === 'gold' ? 'fn-btn-gold' : 'fn-btn-cyan');
+
+        card.className = `game-card arcade-catalog-card ${g.implemented ? 'card-active' : 'card-blueprint'} has-snow-cap`;
+        card.id = `card-minigame-${g.number}`;
+        card.innerHTML = `
+          <div class="card-candy-border"></div>
+          <span class="card-badge-status ${g.implemented ? 'badge-open' : 'badge-engine-ready'}">
+            ${g.implemented ? '⭐ DISPONIBLE' : '⚡ MOTOR LISTO'}
+          </span>
+          <div class="card-icon-wrapper">
+            <span class="card-hat">🎅</span>
+            <span>${g.icon}</span>
+          </div>
+          <span class="card-meta-num">Minijuego ${String(g.number).padStart(2, '0')} • ${twitchChat.escapeHtml(g.category)}</span>
+          <h4 class="card-title">${twitchChat.escapeHtml(g.title)}</h4>
+          <p class="card-desc">${twitchChat.escapeHtml(g.description)}</p>
+          <div class="arcade-card-keywords">
+            ${(g.keywords || []).slice(0, 4).map((w) => `<span class="arcade-kw-pill">${twitchChat.escapeHtml(w)}</span>`).join('')}
+          </div>
+          <div class="card-action">
+            <button type="button" class="fn-btn ${btnClass}">
+              <span>${g.implemented ? g.icon : '🧪'}</span> ${g.implemented ? '¡JUGAR AHORA!' : 'PROBAR MOTOR'}
+            </button>
+          </div>
+        `;
+
+        card.onclick = () => openCatalogGame(g.id);
+        const btn = card.querySelector('button');
+        if (btn) {
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            openCatalogGame(g.id);
+          };
+        }
+        gridEl.appendChild(card);
+      });
+    };
+
+    if (filtersEl) {
+      const categories = gameRegistry.getCategories();
+      filtersEl.innerHTML = '';
+      categories.forEach((cat) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `arcade-filter-btn ${cat === activeCategory ? 'active' : ''}`;
+        pill.textContent = cat;
+        pill.onclick = () => {
+          audio.playClick();
+          activeCategory = cat;
+          filtersEl.querySelectorAll('.arcade-filter-btn').forEach((b) => b.classList.remove('active'));
+          pill.classList.add('active');
+          renderGrid();
+        };
+        filtersEl.appendChild(pill);
+      });
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        searchQuery = searchInput.value;
+        renderGrid();
+      });
+    }
+
+    updateProgressBadge();
+    renderGrid();
+    window.ariRefreshCatalog = () => {
+      updateProgressBadge();
+      renderGrid();
+    };
+  };
+
+  setupArcadeCatalogUI();
+
+  // Deterministic teardown BEFORE leaving any view (zero rAF, timer, listener leaks)
+  const teardownActiveGames = (targetViewKey) => {
+    if (targetViewKey !== 'arcade-host' && gameHost) {
+      gameHost.unmountCurrent();
+    }
+    if (targetViewKey !== 'minigame1' && minigame1) {
       minigame1.stopTimer();
       audio.stopMelody();
     }
-    if (newViewKey !== 'minigame2' && minigame2) {
+    if (targetViewKey !== 'minigame2' && minigame2) {
       minigame2.stopTimer();
     }
-    if (newViewKey !== 'minigame3' && minigame3) {
+    if (targetViewKey !== 'minigame3' && minigame3) {
       minigame3.stopTimer();
     }
-    if (newViewKey !== 'minigame4' && minigame4) {
+    if (targetViewKey !== 'minigame4' && minigame4) {
       minigame4.stopTimer();
     }
-    if (newViewKey !== 'minigame5' && minigame5) {
+    if (targetViewKey !== 'minigame5' && minigame5) {
       minigame5.stopTimer();
     }
+    if (targetViewKey === 'lobby' || targetViewKey === 'roulette') {
+      twitchChat.stopAutoSimulation();
+      twitchChat.endRound();
+    }
+  };
+
+  router.onBeforeViewChange((_fromViewKey, toViewKey) => {
+    teardownActiveGames(toViewKey);
   });
 
   window.ariNavigate = (viewKey) => {
     if (audio && audio.playClick) audio.playClick();
-    if (viewKey !== 'minigame1' && window.ariMinigame1) {
-      window.ariMinigame1.stopTimer();
-      audio.stopMelody();
-    }
-    if (viewKey !== 'minigame2' && window.ariMinigame2) {
-      window.ariMinigame2.stopTimer();
-    }
-    if (viewKey !== 'minigame3' && window.ariMinigame3) {
-      window.ariMinigame3.stopTimer();
-    }
-    if (viewKey !== 'minigame4' && window.ariMinigame4) {
-      window.ariMinigame4.stopTimer();
-    }
-    if (viewKey !== 'minigame5' && window.ariMinigame5) {
-      window.ariMinigame5.stopTimer();
-    }
     if (router) {
       router.navigateTo(viewKey);
     }
@@ -407,6 +582,13 @@ function initApp() {
       const msg = msgInput.value.trim();
       if (!msg) return;
 
+      // CRITICAL RULE: Never process ! or / commands in any chat input
+      if (twitchChat.isCommandMessage(msg)) {
+        msgInput.value = '';
+        showToast('Solo texto normal en el chat (no se usan comandos ! ni /).', '💬');
+        return;
+      }
+
       audio.playClick();
       msgInput.value = '';
 
@@ -442,15 +624,8 @@ function initApp() {
         return;
       }
 
-      // Process with twitchChat if round active, or broadcast to live chat feed
-      if (twitchChat.isRoundActive) {
-        const isHit = twitchChat.processChatAnswer(user, msg, '#ffd700');
-        if (!isHit) {
-          twitchChat.addLiveChatMessage({ displayName: user, text: msg, userColor: '#ffd700' });
-        }
-      } else {
-        twitchChat.addLiveChatMessage({ displayName: user, text: msg, userColor: '#ffd700' });
-      }
+      // Feed through central real-time Twitch word engine
+      twitchChat.injectLocalMessage({ displayName: user, text: msg, userColor: '#ffd700', source: 'local' });
     };
 
     if (btnSend) {
@@ -607,11 +782,11 @@ function initApp() {
       e.preventDefault();
       audio.playClick();
       const lastPrize = appState.prizesWon[appState.prizesWon.length - 1];
-      const claimText = `!reclamar ${lastPrize ? lastPrize.prize.name : 'Premio'} - Ari Navidad Leonida`;
+      const claimText = `He ganado ${lastPrize ? lastPrize.prize.name : 'Premio'} en Ari Navidad Leonida 🎄`;
       
       if (navigator.clipboard) {
         navigator.clipboard.writeText(claimText).then(() => {
-          showToast(`📋 Comando copiado: "${claimText}" ¡Pégalo en el chat de Twitch!`, '💬');
+          showToast(`📋 Mensaje copiado: "${claimText}" ¡Pégalo en el chat de Twitch!`, '💬');
         }).catch(() => {
           showToast(`💬 Escribe en el chat: "${claimText}"`, '🎁');
         });

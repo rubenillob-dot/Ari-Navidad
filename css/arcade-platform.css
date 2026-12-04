@@ -1,0 +1,840 @@
+/* ==========================================================================
+   ARI-NAVIDAD · LEONIDA VICEFEST · MODULAR ARCADE PLATFORM & LIVE CHAT UI
+   Preserves existing neon magenta/cyan/gold festive aesthetic while powering
+   the 25-Minigame Selector, Unified Arcade Host, and Reusable LiveChatPanel.
+   ========================================================================== */
+
+/* Status dot connecting state (shared across Header & LiveChatPanel) */
+.twitch-status-dot.connecting {
+  background: var(--fn-yellow);
+  box-shadow: 0 0 8px var(--fn-yellow);
+  animation: liveBlink 0.9s infinite;
+}
+
+/* ==========================================================================
+   1. LOBBY: 25-MINIGAME ARCADE CATALOG SELECTOR (GAMES 06 - 25)
+   ========================================================================== */
+
+.arcade-catalog-section {
+  width: 100%;
+  max-width: var(--max-content-width);
+  margin: 2rem auto 1.4rem auto;
+  padding: 1.5rem 1.65rem;
+  background: linear-gradient(165deg, rgba(20, 9, 38, 0.92) 0%, rgba(10, 4, 22, 0.96) 100%);
+  border: 3px solid rgba(0, 240, 255, 0.45);
+  border-radius: 22px;
+  box-shadow: 0 10px 0 #000, 0 0 30px rgba(0, 240, 255, 0.2), inset 0 0 24px rgba(255, 0, 127, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.arcade-catalog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.arcade-catalog-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 780px;
+}
+
+.arcade-catalog-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.5vw, 2.15rem);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 3px 0 #000, 0 0 18px rgba(0, 240, 255, 0.35);
+}
+
+.arcade-catalog-sub {
+  font-size: 0.92rem;
+  color: #c7d4ee;
+  line-height: 1.45;
+}
+
+.arcade-catalog-sub strong {
+  color: var(--gta-cyan);
+}
+
+.arcade-catalog-sub code {
+  background: rgba(255, 0, 127, 0.22);
+  border: 1px solid rgba(255, 0, 127, 0.5);
+  color: #ffd1e8;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 700;
+}
+
+.arcade-catalog-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 0.5rem;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.08);
+}
+
+.arcade-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.arcade-filter-btn {
+  font-family: var(--font-hud);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: #c2d0ea;
+  background: rgba(8, 3, 18, 0.78);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 6px 14px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.arcade-filter-btn:hover {
+  color: #fff;
+  border-color: var(--gta-cyan);
+  transform: translateY(-1px);
+}
+
+.arcade-filter-btn.active {
+  color: #051624;
+  background: linear-gradient(90deg, var(--gta-cyan) 0%, #7bf8ff 100%);
+  border-color: #fff;
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.55);
+}
+
+.arcade-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 240px;
+  flex: 0 1 300px;
+}
+
+.arcade-search-icon {
+  position: absolute;
+  left: 12px;
+  font-size: 0.9rem;
+  pointer-events: none;
+}
+
+.arcade-search-input {
+  width: 100%;
+  background: rgba(6, 2, 14, 0.9);
+  border: 2px solid rgba(255, 0, 127, 0.45);
+  border-radius: 999px;
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  padding: 8px 14px 8px 36px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.arcade-search-input:focus {
+  border-color: var(--gta-cyan);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.35);
+}
+
+.arcade-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 1.15rem;
+}
+
+.arcade-catalog-card {
+  min-height: 295px;
+  padding: 1.25rem 1.05rem 1.05rem 1.05rem;
+  cursor: pointer;
+}
+
+.arcade-catalog-card.card-blueprint {
+  border-color: rgba(0, 240, 255, 0.42);
+}
+
+.arcade-catalog-card.card-blueprint:hover {
+  border-color: var(--fn-yellow);
+  transform: translateY(-6px) scale(1.01);
+  box-shadow: 0 12px 0 #000, 0 0 28px rgba(0, 240, 255, 0.4);
+}
+
+.card-badge-status.badge-engine-ready {
+  background: linear-gradient(90deg, rgba(0, 240, 255, 0.24), rgba(168, 36, 255, 0.35));
+  border: 1px solid var(--gta-cyan);
+  color: #c9f9ff;
+}
+
+.arcade-card-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: auto;
+  margin-bottom: 10px;
+}
+
+.arcade-kw-pill {
+  font-family: var(--font-hud);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--fn-yellow);
+  background: rgba(255, 230, 0, 0.12);
+  border: 1px solid rgba(255, 230, 0, 0.35);
+  border-radius: 6px;
+  padding: 2px 7px;
+  letter-spacing: 0.4px;
+}
+
+.arcade-catalog-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 2.2rem 1rem;
+  color: #9ba8c6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.arcade-catalog-empty span {
+  font-size: 2rem;
+}
+
+/* ==========================================================================
+   2. UNIFIED ARCADE HOST STAGE (#view-arcade-host)
+   Adaptive side-panel layout that NEVER overlaps the playable game canvas.
+   ========================================================================== */
+
+.arcade-host-topbar {
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.arcade-host-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.arcade-stage-layout {
+  width: 100%;
+  max-width: var(--max-content-width);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 365px;
+  gap: 1.15rem;
+  align-items: stretch;
+  flex: 1;
+  min-height: 540px;
+  transition: grid-template-columns 0.25s ease;
+}
+
+.arcade-stage-layout.chat-collapsed {
+  grid-template-columns: minmax(0, 1fr) 74px;
+}
+
+.arcade-game-mount {
+  min-width: 0;
+  min-height: 520px;
+  display: flex;
+  flex-direction: column;
+}
+
+.arcade-live-chat-mount {
+  min-width: 0;
+  min-height: 520px;
+  max-height: 680px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Canvas Stage & Architecture Preview Shell */
+.arcade-preview-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: linear-gradient(175deg, rgba(18, 9, 36, 0.95) 0%, rgba(9, 4, 20, 0.98) 100%);
+  border: 3px solid rgba(255, 0, 127, 0.55);
+  border-radius: 20px;
+  padding: 1rem;
+  box-shadow: 0 10px 0 #000, 0 0 28px rgba(255, 0, 127, 0.25);
+}
+
+.arcade-hud-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.arcade-hud-chip {
+  background: rgba(6, 2, 15, 0.85);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.arcade-hud-chip .chip-label {
+  font-family: var(--font-hud);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #93a2c4;
+}
+
+.arcade-hud-chip .chip-val {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  letter-spacing: 0.5px;
+  color: #fff;
+}
+
+.arcade-hud-chip .chip-val.cyan { color: var(--gta-cyan); }
+.arcade-hud-chip .chip-val.gold { color: var(--fn-yellow); }
+.arcade-hud-chip .chip-val.pink { color: var(--gta-pink); }
+.arcade-hud-chip .chip-val.green { color: var(--xmas-green); }
+
+.arcade-canvas-stage {
+  flex: 1;
+  min-height: 410px;
+  width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 2px solid rgba(0, 240, 255, 0.45);
+  background: #090314;
+  box-shadow: inset 0 0 24px rgba(0, 240, 255, 0.18);
+  position: relative;
+}
+
+.arcade-game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.arcade-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+.preview-blueprint-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: #dce6ff;
+  flex: 1;
+}
+
+.preview-blueprint-note .bp-icon {
+  font-size: 1.65rem;
+}
+
+.preview-blueprint-note .bp-sub {
+  font-size: 0.78rem;
+  color: #9bb0d6;
+  margin-top: 2px;
+}
+
+.preview-blueprint-note .bp-sub span {
+  color: var(--fn-yellow);
+  font-weight: 700;
+}
+
+.preview-resource-pill {
+  font-family: var(--font-hud);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--xmas-green);
+  background: rgba(0, 230, 118, 0.12);
+  border: 1px solid rgba(0, 230, 118, 0.4);
+  border-radius: 8px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   3. REUSABLE LIVE CHAT PANEL COMPONENT (LiveChatPanel)
+   ========================================================================== */
+
+.live-chat-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: linear-gradient(165deg, rgba(20, 9, 38, 0.96) 0%, rgba(10, 4, 20, 0.98) 100%);
+  border: 3px solid rgba(0, 240, 255, 0.5);
+  border-radius: 20px;
+  padding: 0.8rem;
+  box-shadow: 0 10px 0 #000, 0 0 26px rgba(0, 240, 255, 0.22);
+  overflow: hidden;
+  transition: all 0.22s ease;
+}
+
+.live-chat-panel.is-collapsed .lcp-body,
+.live-chat-panel.is-collapsed .lcp-brand-text,
+.live-chat-panel.is-collapsed .lcp-msg-counter,
+.live-chat-panel.is-collapsed [data-role="btn-reconnect"] {
+  display: none !important;
+}
+
+.live-chat-panel.is-collapsed .lcp-header {
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+}
+
+.lcp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(145, 70, 255, 0.18);
+  border: 1px solid rgba(145, 70, 255, 0.45);
+  border-radius: 12px;
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.lcp-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lcp-twitch-icon {
+  font-size: 1.25rem;
+  filter: drop-shadow(0 0 6px #9146ff);
+}
+
+.lcp-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lcp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lcp-title {
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  color: #fff;
+  letter-spacing: 0.6px;
+}
+
+.lcp-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-hud);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.lcp-status-badge.status-live {
+  background: rgba(0, 230, 118, 0.2);
+  border-color: var(--xmas-green);
+  color: #9dffcf;
+}
+
+.lcp-status-badge.status-connecting {
+  background: rgba(255, 230, 0, 0.16);
+  border-color: var(--fn-yellow);
+  color: var(--fn-yellow);
+}
+
+.lcp-status-badge.status-offline {
+  background: rgba(255, 30, 66, 0.2);
+  border-color: var(--xmas-red);
+  color: #ffb0be;
+}
+
+.lcp-status-badge.status-sim {
+  background: rgba(255, 0, 127, 0.25);
+  border-color: var(--gta-pink);
+  color: #ffc1e0;
+}
+
+.lcp-channel-line {
+  font-family: var(--font-hud);
+  font-size: 0.74rem;
+  color: var(--gta-cyan);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lcp-nocmd-pill {
+  font-size: 0.64rem;
+  font-weight: 800;
+  color: #ffd6eb;
+  background: rgba(255, 0, 127, 0.24);
+  border: 1px solid rgba(255, 0, 127, 0.55);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.lcp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.lcp-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
+  transition: all 0.15s ease;
+}
+
+.lcp-icon-btn:hover {
+  border-color: var(--gta-cyan);
+  background: rgba(0, 240, 255, 0.2);
+}
+
+.lcp-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 7px;
+}
+
+.lcp-game-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  background: rgba(0, 240, 255, 0.1);
+  border: 1px solid rgba(0, 240, 255, 0.3);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 0.77rem;
+  color: #d6f5ff;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.lcp-keywords-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 230, 0, 0.25);
+  border-radius: 10px;
+  padding: 6px 8px;
+  flex-shrink: 0;
+}
+
+.lcp-keywords-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-hud);
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: var(--fn-yellow);
+}
+
+.lcp-keywords-tip {
+  font-size: 0.65rem;
+  color: #8fa3c7;
+  font-weight: 600;
+}
+
+.lcp-keywords-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lcp-keyword-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(18, 9, 36, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  border-radius: 999px;
+  padding: 3px 9px;
+  color: #fff;
+  font-family: var(--font-hud);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.lcp-keyword-chip:hover {
+  border-color: var(--fn-yellow);
+  transform: translateY(-1px);
+  box-shadow: 0 0 10px rgba(255, 230, 0, 0.35);
+}
+
+.lcp-keyword-chip.kw-pulse {
+  animation: lcpChipPulse 0.4s ease;
+}
+
+@keyframes lcpChipPulse {
+  0% { transform: scale(1); box-shadow: 0 0 0 rgba(255, 230, 0, 0); }
+  45% { transform: scale(1.12); box-shadow: 0 0 14px rgba(255, 230, 0, 0.85); border-color: var(--fn-yellow); }
+  100% { transform: scale(1); }
+}
+
+.lcp-kw-count {
+  font-size: 0.68rem;
+  background: rgba(0, 240, 255, 0.22);
+  color: var(--gta-cyan);
+  border-radius: 999px;
+  padding: 0 5px;
+  min-width: 18px;
+  text-align: center;
+}
+
+.lcp-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(255, 0, 127, 0.16);
+  border: 1px solid rgba(255, 0, 127, 0.5);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 0.75rem;
+  color: #ffd1e8;
+  flex-shrink: 0;
+}
+
+.lcp-mini-btn {
+  font-family: var(--font-hud);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  background: var(--fn-yellow);
+  color: #1a1000;
+  border: 2px solid #000;
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.lcp-feed-wrapper {
+  position: relative;
+  flex: 1;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+}
+
+.lcp-feed {
+  flex: 1;
+  min-height: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.lcp-scroll-bottom-btn {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(145, 70, 255, 0.92);
+  color: #fff;
+  border: 1px solid #fff;
+  border-radius: 999px;
+  font-family: var(--font-hud);
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 11px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6);
+  z-index: 4;
+}
+
+/* Highlighted Words Entering the Game */
+.chat-word-hit {
+  background: linear-gradient(90deg, rgba(255, 230, 0, 0.34), rgba(0, 240, 255, 0.34));
+  color: #fff;
+  border: 1px solid rgba(255, 230, 0, 0.75);
+  border-radius: 5px;
+  padding: 0 5px;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(255, 230, 0, 0.65);
+}
+
+.twitch-msg-item.msg-game-hit {
+  background: linear-gradient(90deg, rgba(0, 240, 255, 0.14) 0%, rgba(255, 0, 127, 0.14) 100%);
+  border-left: 3px solid var(--gta-cyan);
+}
+
+.twitch-msg-item.msg-game-hit.hit-gold {
+  background: linear-gradient(90deg, rgba(255, 230, 0, 0.2) 0%, rgba(255, 0, 127, 0.16) 100%);
+  border-left-color: var(--fn-yellow);
+}
+
+.twitch-msg-item.msg-game-hit.hit-pink {
+  border-left-color: var(--gta-pink);
+}
+
+.twitch-msg-game-tag {
+  font-family: var(--font-hud);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-left: auto;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.twitch-msg-game-tag.tag-cyan {
+  background: rgba(0, 240, 255, 0.22);
+  border: 1px solid var(--gta-cyan);
+  color: #baf9ff;
+}
+
+.twitch-msg-game-tag.tag-gold {
+  background: rgba(255, 230, 0, 0.24);
+  border: 1px solid var(--fn-yellow);
+  color: var(--fn-yellow);
+}
+
+.twitch-msg-game-tag.tag-pink {
+  background: rgba(255, 0, 127, 0.24);
+  border: 1px solid var(--gta-pink);
+  color: #ffc2e1;
+}
+
+/* Local Test & Auto-Simulation Dock */
+.lcp-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lcp-cmd-warning {
+  background: rgba(255, 30, 66, 0.22);
+  border: 1px solid var(--xmas-red);
+  color: #ffd0d8;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.72rem;
+}
+
+.lcp-input-row {
+  display: flex;
+  gap: 5px;
+}
+
+.lcp-input-user {
+  width: 86px;
+  flex-shrink: 0;
+}
+
+.lcp-input-msg {
+  flex: 1;
+  min-width: 0;
+}
+
+.lcp-send-btn {
+  padding: 5px 10px;
+  font-size: 0.88rem;
+}
+
+.lcp-sim-row {
+  display: flex;
+  gap: 5px;
+}
+
+.lcp-sim-toggle {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 0.75rem;
+}
+
+.lcp-sim-once,
+.lcp-sim-burst {
+  padding: 5px 9px;
+  font-size: 0.75rem;
+}
+
+.lcp-sim-toggle.sim-active,
+.lcp-legacy-autosim.sim-active {
+  background: linear-gradient(180deg, #25f48b 0%, #05a353 100%);
+  border-color: #034b26;
+  color: #022010;
+  box-shadow: 0 3px 0 #000, 0 0 14px rgba(0, 230, 118, 0.65);
+}
+
+/* ==========================================================================
+   4. RESPONSIVE ADAPTATION (CHAT NEVER COVERS PLAYABLE AREA)
+   ========================================================================== */
+
+@media (max-width: 1120px) {
+  .arcade-stage-layout,
+  .arcade-stage-layout.chat-collapsed {
+    grid-template-columns: 1fr;
+  }
+
+  .arcade-live-chat-mount {
+    max-height: 360px;
+    min-height: 310px;
+  }
+}
+
+@media (max-width: 768px) {
+  .arcade-catalog-section {
+    padding: 1.1rem;
+  }
+
+  .arcade-search-wrap {
+    flex: 1 1 100%;
+  }
+}

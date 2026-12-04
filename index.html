@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="./css/main.css">
   <link rel="stylesheet" href="./css/animations.css">
   <link rel="stylesheet" href="./css/components.css">
+  <link rel="stylesheet" href="./css/arcade-platform.css">
   
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎄</text></svg>">
 </head>
@@ -322,6 +323,40 @@
           </article>
 
         </div>
+
+        <!-- ==================================================================
+             ARCADE VICEFEST: SELECTOR DE LOS 25 MINIJUEGOS CON CHAT EN VIVO
+             ================================================================== -->
+        <section class="arcade-catalog-section has-snow-cap" id="arcade-catalog-section">
+          <div class="arcade-catalog-header">
+            <div class="arcade-catalog-title-group">
+              <span class="season-tag">🕹️ MOTOR MODULAR HTML5 CANVAS · 25 MINIJUEGOS EN DIRECTO</span>
+              <h3 class="arcade-catalog-title">
+                Temporada Completa: <span class="highlight-cyan">Juegos 06 – 25</span>
+              </h3>
+              <p class="arcade-catalog-sub">
+                Todos impulsados por palabras normales del chat de <strong>#imarixu</strong> (sin comandos <code>!</code> ni <code>/</code>), con panel de Chat en Vivo integrado y transiciones sin lag.
+              </p>
+            </div>
+            <div class="arcade-catalog-meta">
+              <span class="hud-pill" id="arcade-catalog-progress">⚡ 5 / 25 Activos · 20 Motores Listos</span>
+            </div>
+          </div>
+
+          <div class="arcade-catalog-controls">
+            <div class="arcade-filter-pills" id="arcade-filter-pills">
+              <!-- Categorías generadas dinámicamente por JS -->
+            </div>
+            <div class="arcade-search-wrap">
+              <span class="arcade-search-icon">🔍</span>
+              <input type="text" class="arcade-search-input" id="arcade-catalog-search" placeholder="Buscar minijuego o palabra..." autocomplete="off">
+            </div>
+          </div>
+
+          <div class="arcade-catalog-grid" id="arcade-catalog-grid">
+            <!-- Tarjetas 06-25 renderizadas dinámicamente desde gameRegistry -->
+          </div>
+        </section>
 
         <!-- Lobby Bottom Banner Explainer -->
         <div class="lobby-footer-banner has-snow-cap">
@@ -1455,6 +1490,71 @@
               </div>
             </div>
           </aside>
+        </div>
+
+        <footer class="app-copyright-footer">
+          <div class="copyright-candy-line"></div>
+          <div class="copyright-content">
+            <div class="copyright-left">
+              <span class="xmas-emblem">🎄</span>
+              <span class="copyright-text">© 2024 - 2025 <strong>Ari Navidad</strong> • Todos los derechos reservados.</span>
+            </div>
+            <div class="copyright-credits">
+              <span>Diseñado y Creado con magia navideña por <strong class="author-highlight">Rubenillo</strong></span>
+              <span class="author-badge">🎮 CREADOR OFICIAL</span>
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ====================================================================
+           VIEW 2F: HOST MODULAR ARCADE (MINIJUEGOS 06 - 25 + CHAT EN VIVO)
+           ==================================================================== -->
+      <section class="spa-view" id="view-arcade-host">
+        <div class="view-title-container arcade-host-topbar">
+          <div class="title-badge-group">
+            <span class="season-tag" id="arcade-host-tag">🕹️ MINIJUEGO 06 / 25 • ARCADE CANVAS</span>
+            <h2 class="main-view-title" id="arcade-host-title">
+              Minijuego <span class="highlight-cyan">Vicefest</span>
+            </h2>
+          </div>
+          <div class="view-header-actions arcade-host-actions">
+            <button class="fn-btn fn-btn-cyan" id="arcade-btn-prev-game" title="Minijuego anterior">
+              <span>◀</span> Anterior
+            </button>
+            <button class="fn-btn fn-btn-cyan" id="arcade-btn-next-game" title="Siguiente minijuego">
+              Siguiente <span>▶</span>
+            </button>
+            <button class="fn-btn fn-btn-gold" id="arcade-btn-instructions">
+              <span>📜</span> Instrucciones
+            </button>
+            <button class="fn-btn fn-btn-pink" id="arcade-btn-reset">
+              <span>🔄</span> Reiniciar
+            </button>
+            <button class="fn-btn fn-btn-purple btn-back-lobby" onclick="window.ariNavigate('lobby')">
+              <span>⬅</span> Lobby
+            </button>
+          </div>
+        </div>
+
+        <!-- Instrucciones colapsables dinámicas para el juego activo -->
+        <div class="game-instructions-card has-snow-cap" id="arcade-instructions-card">
+          <div class="instructions-header">
+            <div class="instructions-title-wrap">
+              <span class="instructions-icon">📜</span>
+              <h4 class="instructions-title">¿CÓMO SE JUEGA CON EL CHAT DE #IMARIXU?</h4>
+            </div>
+            <span class="instructions-toggle-pill" id="arcade-instructions-pill">Ver Instrucciones ▼</span>
+          </div>
+          <div class="instructions-body collapsed" id="arcade-instructions-body">
+            <!-- Inyectado dinámicamente por GameHost -->
+          </div>
+        </div>
+
+        <!-- Área de Juego Principal + Panel Lateral Adaptable de Chat en Vivo -->
+        <div class="arcade-stage-layout" id="arcade-stage-layout">
+          <div class="arcade-game-mount" id="arcade-game-mount"></div>
+          <div class="arcade-live-chat-mount" id="arcade-live-chat-mount"></div>
         </div>
 
         <footer class="app-copyright-footer">
