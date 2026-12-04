@@ -14811,6 +14811,2484 @@ gameRegistry.register('game-10', Game10CoposMalditos, {
 
 
 // ==========================================
+// MODULE: js/modules/games/game11-cadena-navidena.js
+// ==========================================
+/**
+ * Minijuego 11: Cadena Navideña (Word-Chaining & Festive Streak · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Mantén viva la cadena navideña antes de que se apague la mecha (12s por eslabón).
+ * - Cada palabra normal escrita en #imarixu (sin comandos ! ni /) suma a la racha si:
+ *   1. Empieza por la ÚLTIMA LETRA de la palabra actual (Encadenada: +45 pts x combo)
+ *   2. Es una palabra de temática navideña/invernal (+30 pts)
+ *   3. ¡Cumple AMBAS! -> Súper Enlace Navideño (+90 pts + tiempo extra)
+ * - Meta: alcanzar una cadena de 15 eslabones seguidos sin repetir palabras.
+ */
+
+
+
+
+
+const G11_FESTIVE_WORDS = new Set([
+  'navidad', 'nieve', 'trineo', 'regalo', 'regalos', 'reno', 'renos', 'rodolfo',
+  'santa', 'noel', 'duende', 'duendes', 'elfo', 'elfos', 'grinch', 'estrella',
+  'arbol', 'pino', 'abeto', 'luces', 'guirnalda', 'bola', 'bolas', 'campana',
+  'campanas', 'turron', 'polvoron', 'mazapan', 'roscon', 'galleta', 'galletas',
+  'jengibre', 'chocolate', 'cacao', 'canela', 'chimenea', 'fuego', 'hogar',
+  'calcetin', 'bota', 'lazo', 'muerdago', 'acebo', 'belen', 'pesebre', 'portal',
+  'reyes', 'magos', 'camello', 'corona', 'oro', 'incienso', 'mirra', 'uvas',
+  'nochebuena', 'nochevieja', 'invierno', 'hielo', 'frio', 'bufanda', 'gorro',
+  'guantes', 'abrigo', 'muneco', 'frosty', 'villancico', 'zambomba', 'pandereta',
+  'fiesta', 'alegria', 'paz', 'amor', 'familia', 'cena', 'brindis', 'sidra',
+  'cava', 'carbon', 'leonida', 'vicefest', 'winterfest', 'espiritu', 'magia',
+  'angel', 'angeles', 'pastor', 'pastores', 'vela', 'velas', 'copo', 'copos',
+  'ventisca', 'polar', 'norte', 'taller', 'juguete', 'juguetes', 'saco', 'carta',
+  'deseo', 'deseos', 'ilusion', 'cascabel', 'cascabeles', 'baston', 'caramelo',
+  'esfera', 'esferas', 'brillo', 'neon', 'diciembre', 'enero', 'posada', 'pinata'
+]);
+
+const G11_SEEDS = ['NAVIDAD', 'ESTRELLA', 'TRINEO', 'REGALO', 'CAMPANA', 'CHIMENEA'];
+
+class Game11CadenaNavidena extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.targetStreak = 15;
+    this.baseFuse = 14;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    const seed = G11_SEEDS[Math.floor(Math.random() * G11_SEEDS.length)];
+    this.currentWord = seed;
+    this.usedWords = new Set([seed.toLowerCase()]);
+    this.chain = [{ word: seed, author: 'Inicio', color: '#ffe600', superLink: false }];
+    this.streak = 0;
+    this.score = 0;
+    this.fuseMax = this.baseFuse;
+    this.fuseLeft = this.baseFuse;
+    this.sparks = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+    this.pulse = 0;
+  }
+
+  _getRequiredLetter() {
+    return this.currentWord[this.currentWord.length - 1];
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">⛓️ REGLAS</span>
+          <span>Alcanza <strong>${this.targetStreak} eslabones</strong> sin que se apague la mecha: escribe en <strong>#imarixu</strong> una palabra que empiece por la <strong>última letra</strong> (+45) o una <strong>palabra navideña</strong> (+30). ¡Ambas a la vez = <strong>+90 Súper Enlace</strong>!</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">RACHA CADENA</span>
+            <span class="chip-val green" data-role="streak">0 / ${this.targetStreak}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">LETRA SIGUIENTE</span>
+            <span class="chip-val gold" data-role="letter">${this._getRequiredLetter()}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val cyan" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">MECHA</span>
+            <span class="chip-val pink" data-role="fuse">${this.baseFuse}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="fuse-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">⛓️ Palabra actual: ${this.currentWord} → Escribe algo que empiece por "${this._getRequiredLetter()}" o una palabra navideña.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-rescue"><span>✨</span> Eslabón Salvavidas</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elStreak = q('streak');
+    this.elLetter = q('letter');
+    this.elScore = q('score');
+    this.elFuse = q('fuse');
+    this.elFuseFill = q('fuse-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnRescue = q('btn-rescue');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 300,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#120528');
+    grad.addColorStop(0.5, '#1f093d');
+    grad.addColorStop(1, '#080314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    const req = this._getRequiredLetter().toLowerCase();
+    const suggestions = Array.from(G11_FESTIVE_WORDS)
+      .filter((w) => !this.usedWords.has(w) && w.startsWith(req))
+      .slice(0, 4);
+    const fallback = Array.from(G11_FESTIVE_WORDS)
+      .filter((w) => !this.usedWords.has(w))
+      .slice(0, 4);
+    const kws = suggestions.length >= 2 ? suggestions : [...suggestions, ...fallback].slice(0, 5);
+
+    this.updateChatContext({
+      chatHint: `Encadena con "${this._getRequiredLetter()}" (de ${this.currentWord}) o aporta temática navideña.`,
+      keywords: kws,
+      simPhrases: kws
+    });
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnRescue, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      const req = this._getRequiredLetter().toLowerCase();
+      const pick = Array.from(G11_FESTIVE_WORDS).find((w) => !this.usedWords.has(w) && w.startsWith(req))
+        || Array.from(G11_FESTIVE_WORDS).find((w) => !this.usedWords.has(w));
+      if (pick) {
+        this._acceptWord(pick, 'Streamer', '#ffd700', null);
+      }
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      const req = this._getRequiredLetter().toLowerCase();
+
+      // Prefer a word in the message that chains by letter OR is festive & unused
+      let chosen = null;
+      let isChain = false;
+      let isFestive = false;
+
+      for (const w of payload.words) {
+        if (w.length < 3 || this.usedWords.has(w)) continue;
+        const c = w.startsWith(req);
+        const f = G11_FESTIVE_WORDS.has(w);
+        if (c && f) {
+          chosen = w; isChain = true; isFestive = true; break;
+        }
+        if ((c || f) && !chosen) {
+          chosen = w; isChain = c; isFestive = f;
+        }
+      }
+
+      if (!chosen) return;
+      this._acceptWord(chosen, payload.displayName, payload.userColor, payload, isChain, isFestive);
+    });
+  }
+
+  _acceptWord(word, user, color, payload, forceChain = null, forceFestive = null) {
+    const req = this._getRequiredLetter().toLowerCase();
+    const isChain = forceChain !== null ? forceChain : word.startsWith(req);
+    const isFestive = forceFestive !== null ? forceFestive : G11_FESTIVE_WORDS.has(word);
+    const superLink = isChain && isFestive;
+
+    this.usedWords.add(word);
+    this.currentWord = word.toUpperCase();
+    this.streak++;
+    this.pulse = 1.0;
+
+    // Reset fuse (gets tighter slightly as streak climbs)
+    this.fuseMax = Math.max(8, this.baseFuse - Math.floor(this.streak / 4));
+    this.fuseLeft = this.fuseMax;
+
+    const pts = superLink ? 90 : (isChain ? 45 : 30);
+    this.score += pts;
+    const key = user.toLowerCase();
+    const cur = this.playerScores.get(key) || { name: user, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = user;
+    this.playerScores.set(key, cur);
+
+    this.chain.push({
+      word: this.currentWord,
+      author: user,
+      color: superLink ? '#ffe600' : (isChain ? '#00f0ff' : '#ff007f'),
+      superLink
+    });
+    if (this.chain.length > 7) this.chain.shift();
+
+    this.audio.playTone(superLink ? 920 : (isChain ? 740 : 620), 'triangle', 0.09, 0, 0.3);
+    this._spawnSparks(superLink ? '#ffe600' : '#00f0ff', superLink ? 18 : 10);
+
+    if (payload) {
+      this.markChatHit(payload, {
+        matchedWords: [word],
+        tag: superLink ? `🌟 SÚPER +${pts}` : (isChain ? `⛓️ CADENA +${pts}` : `🎄 TEMA +${pts}`),
+        accent: superLink ? 'gold' : (isChain ? 'cyan' : 'pink')
+      });
+    }
+
+    if (this.elStatus) {
+      this.elStatus.textContent = `${superLink ? '🌟 ¡SÚPER ENLACE!' : '⛓️ ¡Enlazado!'} ${user}: "${this.currentWord}" (+${pts} pts) → Siguiente letra: "${this._getRequiredLetter()}"`;
+    }
+
+    this._syncChatContext();
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    if (this.streak >= this.targetStreak) {
+      this._finishGame(true);
+    }
+  }
+
+  _spawnSparks(color, count) {
+    const { width, height } = this.canvasCtrl.getSize();
+    const n = Math.max(4, Math.round(count * perfManager.getParticleScale()));
+    for (let i = 0; i < n; i++) {
+      if (this.sparks.length > 50) this.sparks.shift();
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 60 + Math.random() * 140;
+      this.sparks.push({
+        x: width * 0.5,
+        y: height * 0.42,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color,
+        life: 0.65,
+        maxLife: 0.65
+      });
+    }
+  }
+
+  _updateHUD() {
+    if (this.elStreak) this.elStreak.textContent = `${this.streak} / ${this.targetStreak}`;
+    if (this.elLetter) this.elLetter.textContent = this._getRequiredLetter();
+    if (this.elScore) this.elScore.textContent = String(this.score);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">⛓️ Encadenadores: empieza por la letra dorada...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishGame(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Chat de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏆 ¡CADENA DE ${this.targetStreak} COMPLETADA! Puntos: ${this.score} · MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `💥 ¡Se apagó la mecha en la racha ${this.streak}! Pulsa Reiniciar para intentarlo otra vez.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.pulse > 0) this.pulse = Math.max(0, this.pulse - dt * 2.5);
+
+    if (this.phase === 'playing') {
+      this.fuseLeft = Math.max(0, this.fuseLeft - dt);
+      const pct = (this.fuseLeft / this.fuseMax) * 100;
+      if (this.elFuse) this.elFuse.textContent = `${this.fuseLeft.toFixed(1)}s`;
+      if (this.elFuseFill) {
+        this.elFuseFill.style.width = `${pct}%`;
+        this.elFuseFill.classList.toggle('is-urgent', pct < 32);
+      }
+      if (this.fuseLeft <= 0) {
+        this._finishGame(false);
+      }
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Featured current word pill in center-top
+    const cx = width * 0.5;
+    const cy = height * 0.36;
+    const scale = 1 + this.pulse * 0.08;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 12px "Rajdhani", sans-serif';
+    ctx.fillStyle = '#9ddff5';
+    ctx.fillText('PALABRA ACTUAL · ENCADENA CON LA ÚLTIMA LETRA', cx, cy - 52);
+
+    const wW = Math.min(width - 48, Math.max(210, this.currentWord.length * 26 + 44)) * scale;
+    const wH = 64 * scale;
+    ctx.fillStyle = 'rgba(18, 7, 36, 0.92)';
+    ctx.strokeStyle = '#ffe600';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(cx - wW * 0.5, cy - wH * 0.5, wW, wH, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    // Draw word with glowing last letter highlighted in gold
+    const lead = this.currentWord.slice(0, -1);
+    const last = this.currentWord.slice(-1);
+    ctx.font = '700 32px "Luckiest Guy", sans-serif';
+    const fullW = ctx.measureText(this.currentWord).width;
+    const leadW = ctx.measureText(lead).width;
+    const startX = cx - fullW * 0.5;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(lead, startX, cy + 2);
+    ctx.fillStyle = '#ffe600';
+    ctx.fillText(last, startX + leadW, cy + 2);
+
+    // Draw chain links history along bottom rail
+    const railY = height * 0.78;
+    const count = this.chain.length;
+    const step = Math.min(130, (width - 48) / Math.max(1, count));
+    const railStart = cx - ((count - 1) * step) * 0.5;
+
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (count > 1) {
+      ctx.moveTo(railStart, railY);
+      ctx.lineTo(railStart + (count - 1) * step, railY);
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'center';
+    for (let i = 0; i < count; i++) {
+      const node = this.chain[i];
+      const nx = railStart + i * step;
+      const bob = Math.sin(this.animTime * 2.5 + i * 0.8) * 3;
+      ctx.fillStyle = 'rgba(14, 6, 30, 0.95)';
+      ctx.strokeStyle = node.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(nx - 46, railY - 18 + bob, 92, 36, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 12px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(node.word.slice(0, 10), nx, railY - 3 + bob);
+      ctx.font = '600 10px "Rajdhani", sans-serif';
+      ctx.fillStyle = node.color;
+      ctx.fillText(node.author.slice(0, 11), nx, railY + 10 + bob);
+    }
+
+    // Sparks
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      ctx.globalAlpha = s.life / s.maxLife;
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._syncChatContext();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = `⛓️ Nueva cadena: ${this.currentWord} → Empieza por "${this._getRequiredLetter()}" o aporta palabra navideña.`;
+    }
+  }
+}
+
+gameRegistry.register('game-11', Game11CadenaNavidena, {
+  title: 'Cadena Navideña',
+  subtitle: 'Racha Chat',
+  icon: '⛓️',
+  category: 'Palabras & Chat',
+  accent: 'cyan',
+  implemented: true,
+  chatMode: 'Encadena la última letra o aporta palabras navideñas para mantener viva la racha',
+  description: 'Cada palabra válida del chat encadena con la última letra o aporta temática festiva antes de que se apague la mecha.',
+  chatHint: 'Escribe una palabra que empiece por la última letra dorada o una palabra navideña sin repetir.',
+  keywords: ['duende', 'estrella', 'navidad', 'regalo', 'trineo'],
+  instructions: [
+    '<strong>Encadena o Aporta Temática:</strong> Escribe una palabra que empiece por la <strong>última letra</strong> (+45 pts) o una <strong>palabra navideña</strong> (+30 pts).',
+    '<strong>Súper Enlace:</strong> Si cumple ambas condiciones a la vez suma <strong>+90 pts</strong>.',
+    '<strong>Meta:</strong> Alcanza <strong>15 eslabones seguidos</strong> sin repetir palabras antes de que se agote la mecha.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game12-torre-luces.js
+// ==========================================
+/**
+ * Minijuego 12: Torre de Luces (Chat Stacking & Weight Physics · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Las palabras normales de #imarixu (sin comandos ! ni /) apilan bloques
+ *   luminosos de colores hacia el cielo navideño de Leonida:
+ *   * Palabras largas (>= 7 letras) -> Bloque XL Estable + Multiplicador (x2..x4)!
+ *   * Palabras repetidas            -> Añaden PESO/SOBRECARGA (+22%) y balanceo;
+ *     si llega al 100%, los 2 bloques superiores caen!
+ *   * Palabras de color (rojo, cian, oro, rosa, verde, azul) -> Armonía +20 pts.
+ * - Meta: construir una torre de 18 pisos en 70 segundos.
+ */
+
+
+
+
+const G12_COLOR_MAP = {
+  rojo: '#ff1e42',
+  cian: '#00f0ff',
+  oro: '#ffe600',
+  dorado: '#ffe600',
+  rosa: '#ff007f',
+  verde: '#00e676',
+  azul: '#3b82f6',
+  morado: '#a855f7',
+  blanco: '#f0f9ff'
+};
+
+const G12_NEON_PALETTE = ['#ff007f', '#00f0ff', '#ffe600', '#00e676', '#a855f7', '#ff6600'];
+
+class Game12TorreLuces extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 70;
+    this.targetFloors = 18;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.blocks = []; // { word, author, color, w, h, isHeavy, isXL, yOffset, dropAnim }
+    this.wordCounts = new Map();
+    this.weight = 0; // 0..100 overload risk
+    this.multiplier = 1;
+    this.score = 0;
+    this.cameraY = 0;
+    this.swayAngle = 0;
+    this.popups = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🗼 REGLAS</span>
+          <span>Apila <strong>${this.targetFloors} pisos</strong> en ${this.duration}s: cada palabra de <strong>#imarixu</strong> añade un bloque de luz; <strong>palabras largas (7+ letras)</strong> suben el <strong>Multiplicador</strong> y estabilizan, pero <strong>palabras repetidas</strong> añaden peso y pueden derrumbar pisos.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ALTURA (META ${this.targetFloors})</span>
+            <span class="chip-val green" data-role="floors">0 / ${this.targetFloors}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">MULTIPLICADOR</span>
+            <span class="chip-val gold" data-role="mult">x1</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PESO / RIESGO</span>
+            <span class="chip-val pink" data-role="weight">0%</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val cyan" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-alarm-fill" data-role="weight-fill" style="width:0%"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🗼 ¡Empieza la Torre de Luces! Usa palabras largas y variadas (sin repetir) en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-xl"><span>✨</span> Bloque XL</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-stabilize"><span>⚖️</span> Equilibrar</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elFloors = q('floors');
+    this.elMult = q('mult');
+    this.elWeight = q('weight');
+    this.elWeightFill = q('weight-fill');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnXL = q('btn-xl');
+    this.btnStabilize = q('btn-stabilize');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#07061e');
+    grad.addColorStop(0.65, '#190b38');
+    grad.addColorStop(1, '#0c041c');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Subtle stars
+    g.fillStyle = 'rgba(255, 255, 255, 0.5)';
+    for (let i = 0; i < 35; i++) {
+      const sx = ((i * 97) % width);
+      const sy = ((i * 53) % (height * 0.7));
+      g.fillRect(sx, sy, 2, 2);
+    }
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Palabras largas (7+ letras) = Multiplicador x2-x4 · Colores = brillo extra · ¡Evita repetir!',
+      keywords: ['guirnalda', 'estrella', 'nochebuena', 'cian', 'oro', 'rosa'],
+      simPhrases: ['guirnalda', 'nochebuena', 'villancico', 'chocolate', 'estrella oro', 'trineo cian', 'campana rosa', 'polvoron']
+    });
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnXL, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      const words = ['guirnalda', 'estrella', 'nochebuena', 'villancico', 'chocolate', 'chimenea'];
+      const pick = words[Math.floor(Math.random() * words.length)] + String(this.blocks.length + 1);
+      this._stackWord(pick, 'Streamer', '#ffe600', null, null);
+    });
+
+    this.scope.on(this.btnStabilize, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this.weight = Math.max(0, this.weight - 24);
+      this._updateHUD();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      const colorKey = payload.words.find((w) => Object.prototype.hasOwnProperty.call(G12_COLOR_MAP, w));
+      const longest = [...payload.words].sort((a, b) => b.length - a.length)[0] || payload.primaryWord;
+      this._stackWord(longest, payload.displayName, payload.userColor, colorKey, payload);
+    });
+  }
+
+  _stackWord(word, user, userColor, colorKey, payload) {
+    const prevCount = this.wordCounts.get(word) || 0;
+    this.wordCounts.set(word, prevCount + 1);
+
+    const isRepeated = prevCount > 0;
+    const isXL = word.length >= 7 && !isRepeated;
+    const color = colorKey ? G12_COLOR_MAP[colorKey] : G12_NEON_PALETTE[this.blocks.length % G12_NEON_PALETTE.length];
+
+    let tag = '🧱 BLOQUE';
+    let accent = 'cyan';
+    let pts = 25;
+
+    if (isRepeated) {
+      this.weight = Math.min(100, this.weight + 24);
+      this.multiplier = Math.max(1, this.multiplier - 1);
+      pts = 10;
+      tag = '⚖️ PESADO +24%';
+      accent = 'pink';
+      this.audio.playTone(320, 'sawtooth', 0.09, 0, 0.22);
+    } else if (isXL) {
+      this.multiplier = Math.min(4, this.multiplier + 1);
+      this.weight = Math.max(0, this.weight - 14);
+      pts = 40 * this.multiplier;
+      tag = `✨ XL x${this.multiplier} +${pts}`;
+      accent = 'gold';
+      this.audio.playTone(860, 'triangle', 0.09, 0, 0.3);
+    } else {
+      this.weight = Math.max(0, this.weight - 6);
+      pts = (colorKey ? 35 : 25) * this.multiplier;
+      tag = colorKey ? `💡 COLOR +${pts}` : `🧱 +${pts}`;
+      accent = 'cyan';
+      this.audio.playTone(640 + Math.min(300, this.blocks.length * 14), 'triangle', 0.07, 0, 0.25);
+    }
+
+    const blockW = isXL ? 185 : (isRepeated ? 115 : Math.min(168, 96 + word.length * 9));
+    this.blocks.push({
+      word: word.toUpperCase().slice(0, 12),
+      author: user,
+      color,
+      w: blockW,
+      h: 26,
+      isHeavy: isRepeated,
+      isXL,
+      dropAnim: 1.0
+    });
+
+    this._award(user, userColor, pts);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [word], tag, accent });
+    }
+    this._addPopup(tag, color);
+
+    // Check weight collapse!
+    if (this.weight >= 100 && this.blocks.length >= 2) {
+      this.blocks.splice(-2, 2);
+      this.weight = 35;
+      this.multiplier = 1;
+      this.audio.playWrong();
+      this._addPopup('💥 ¡SOBREPESO! -2 PISOS', '#ff1e42');
+      if (this.elStatus) {
+        this.elStatus.textContent = '💥 ¡Demasiadas palabras repetidas! Cayeron 2 pisos. ¡Usad palabras nuevas y largas!';
+      }
+    } else if (this.elStatus) {
+      this.elStatus.textContent = `🗼 Piso ${this.blocks.length}/${this.targetFloors}: "${word.toUpperCase()}" por ${user} (${tag})`;
+    }
+
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    if (this.blocks.length >= this.targetFloors) {
+      this._finishTower(true);
+    }
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _addPopup(text, color) {
+    if (this.popups.length > 10) this.popups.shift();
+    this.popups.push({ text, color, life: 1.1, maxLife: 1.1 });
+  }
+
+  _updateHUD() {
+    if (this.elFloors) this.elFloors.textContent = `${this.blocks.length} / ${this.targetFloors}`;
+    if (this.elMult) this.elMult.textContent = `x${this.multiplier}`;
+    if (this.elWeight) this.elWeight.textContent = `${Math.round(this.weight)}%`;
+    if (this.elScore) this.elScore.textContent = String(this.score);
+    if (this.elWeightFill) {
+      this.elWeightFill.style.width = `${this.weight}%`;
+      this.elWeightFill.classList.toggle('is-danger', this.weight >= 65);
+    }
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🗼 Arquitectos: escribe palabras largas para multiplicar...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishTower(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Arquitectos de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🌟 ¡TORRE DE ${this.targetFloors} PISOS CORONADA! Puntos: ${this.score} · MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Tiempo agotado en ${this.blocks.length}/${this.targetFloors} pisos. Pulsa Reiniciar.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.timeLeft <= 0) this._finishTower(false);
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const floorH = 28;
+    const towerHeight = this.blocks.length * floorH;
+    const targetCam = Math.max(0, towerHeight - (height - 120));
+    this.cameraY += (targetCam - this.cameraY) * Math.min(1, dt * 6);
+
+    const baseY = height - 28 + this.cameraY;
+    const cx = width * 0.5;
+    const swayAmp = (this.weight / 100) * 18 + Math.min(8, this.blocks.length * 0.4);
+    this.swayAngle = Math.sin(this.animTime * (1.8 + this.weight * 0.02)) * swayAmp;
+
+    // Ground neon pedestal
+    ctx.fillStyle = '#25154a';
+    ctx.fillRect(cx - 120, baseY, 240, 18);
+    ctx.fillStyle = '#00f0ff';
+    ctx.fillRect(cx - 120, baseY, 240, 3);
+
+    // Draw stacked light blocks
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (b.dropAnim > 0) b.dropAnim = Math.max(0, b.dropAnim - dt * 5);
+      const ratio = (i + 1) / Math.max(1, this.blocks.length);
+      const bx = cx + this.swayAngle * ratio * ratio;
+      const by = baseY - (i + 1) * floorH - b.dropAnim * 48;
+
+      if (by > height + 40 || by < -40) continue;
+
+      ctx.fillStyle = b.isHeavy ? 'rgba(255, 30, 66, 0.32)' : 'rgba(18, 9, 36, 0.92)';
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = b.isXL ? 3 : 2;
+      ctx.beginPath();
+      ctx.roundRect(bx - b.w * 0.5, by, b.w, b.h, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // Side fairy light bulbs on each block
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.arc(bx - b.w * 0.5 + 9, by + b.h * 0.5, 4, 0, Math.PI * 2);
+      ctx.arc(bx + b.w * 0.5 - 9, by + b.h * 0.5, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '700 12px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(b.word, bx, by + b.h * 0.5 + 1);
+    }
+
+    // Star crown at target height line
+    const targetY = baseY - this.targetFloors * floorH;
+    if (targetY > 10 && targetY < height - 10) {
+      ctx.strokeStyle = 'rgba(255, 230, 0, 0.55)';
+      ctx.setLineDash([8, 6]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(40, targetY);
+      ctx.lineTo(width - 40, targetY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '700 12px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffe600';
+      ctx.fillText(`⭐ META: ${this.targetFloors} PISOS`, cx, targetY - 12);
+    }
+
+    // Popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.popups.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = p.life / p.maxLife;
+      ctx.font = '700 16px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, cx, 42 + (1 - p.life / p.maxLife) * -18);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🗼 ¡Torre reiniciada! Escribe palabras largas y variadas en #imarixu.';
+    }
+  }
+}
+
+gameRegistry.register('game-12', Game12TorreLuces, {
+  title: 'Torre de Luces',
+  subtitle: 'Neón',
+  icon: '🗼',
+  category: 'Arcade Canvas',
+  accent: 'gold',
+  implemented: true,
+  chatMode: 'Palabras apilan bloques luminosos; largas multiplican y repetidas suman peso',
+  description: 'Apila bloques de luces navideñas hasta el cielo: palabras largas dan multiplicador y las repetidas añaden peso.',
+  chatHint: 'Palabras largas (7+ letras) = Multiplicador x2-x4 · Colores = brillo extra · ¡Evita repetir!',
+  keywords: ['guirnalda', 'estrella', 'nochebuena', 'cian', 'oro', 'rosa'],
+  instructions: [
+    '<strong>Apila 18 Pisos:</strong> Cada palabra normal escrita en <strong>#imarixu</strong> añade un bloque iluminado a la torre.',
+    '<strong>Largas vs Repetidas:</strong> Palabras largas (7+ letras) suben el <strong>Multiplicador</strong> y equilibran; palabras repetidas aumentan el peso y pueden derrumbar pisos.',
+    '<strong>Colores Neón:</strong> Mencionar <em>rojo, cian, oro, rosa, verde, azul</em> da brillo y puntos extra.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game13-mapa-tesoro.js
+// ==========================================
+/**
+ * Minijuego 13: Mapa del Tesoro Invernal (Chat Coordinates & Radar Dig · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Cuadrícula invernal 6x5 (A1..F5) con 5 Cofres Legendarios 👑, 6 Regalos 🎁
+ *   y 4 Trampas de Carbón 🪨 enterrados bajo la nieve.
+ * - Las palabras normales de #imarixu (sin comandos ! ni /) excavan el mapa:
+ *   * Coordenadas directas: a1..f5 (o "b 3") excavan esa casilla exacta.
+ *   * Direcciones: norte, sur, este, oeste, centro, esquina mueven y excavan.
+ *   * Radar / Brujula / Mapa / Pista: lanza un pulso sonar que indica qué zona
+ *     está 🔥 MUY CALIENTE respecto al cofre más cercano (+20 pts).
+ *   * Cualquier otra palabra excavadora: cava la casilla asociada automáticamente.
+ * - También clic directo sobre cualquier casilla del Canvas.
+ */
+
+
+
+
+const G13_COLS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const G13_ROWS = 5;
+const G13_RADAR_WORDS = new Set(['radar', 'brujula', 'mapa', 'pista', 'sonar', 'buscar', 'escanear']);
+
+class Game13MapaTesoro extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 75;
+    this.targetChests = 5;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.chestsFound = 0;
+    this.dugCount = 0;
+    this.score = 0;
+    this.cursor = { c: 2, r: 2 };
+    this.pings = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+
+    // Build 6x5 board
+    const total = G13_COLS.length * G13_ROWS;
+    const pool = [
+      ...new Array(this.targetChests).fill('chest'),
+      ...new Array(6).fill('gift'),
+      ...new Array(4).fill('coal'),
+      ...new Array(total - this.targetChests - 10).fill('snow')
+    ].sort(() => Math.random() - 0.5);
+
+    this.grid = [];
+    for (let r = 0; r < G13_ROWS; r++) {
+      for (let c = 0; c < G13_COLS.length; c++) {
+        this.grid.push({
+          c,
+          r,
+          coord: `${G13_COLS[c]}${r + 1}`,
+          type: pool[r * G13_COLS.length + c],
+          dug: false,
+          heat: 0, // 0 cold, 1 warm, 2 hot
+          revealAnim: 0,
+          by: ''
+        });
+      }
+    }
+  }
+
+  _getCell(c, r) {
+    if (c < 0 || c >= G13_COLS.length || r < 0 || r >= G13_ROWS) return null;
+    return this.grid[r * G13_COLS.length + c];
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🗺️ REGLAS</span>
+          <span>Desentierra los <strong>${this.targetChests} Cofres 👑</strong> en ${this.duration}s: el chat de <strong>#imarixu</strong> escribe coordenadas (<em>a1..f5</em>), rumbos (<em>norte, sur, este, oeste, centro</em>) o <em>radar / brujula</em> para detectar calor.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">COFRES 👑</span>
+            <span class="chip-val gold" data-role="chests">0 / ${this.targetChests}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">EXCAVADAS</span>
+            <span class="chip-val cyan" data-role="dug">0 / 30</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val green" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🗺️ ¡Mapa listo! Escribe coordenadas (ej: b3, d4, a1), norte/sur/este/oeste o "radar" en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-radar"><span>📡</span> Pulso Radar</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elChests = q('chests');
+    this.elDug = q('dug');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnRadar = q('btn-radar');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#09152d');
+    grad.addColorStop(1, '#120828');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Excava con coordenadas (a1..f5), direcciones (norte, sur, este, oeste) o escanea con "radar".',
+      keywords: ['a1', 'c3', 'e4', 'norte', 'sur', 'radar'],
+      simPhrases: ['a1', 'b2', 'c3', 'd4', 'e5', 'f2', 'b4', 'radar', 'norte', 'este', 'centro']
+    });
+  }
+
+  _getGridLayout() {
+    const { width, height } = this.canvasCtrl.getSize();
+    const padX = 36;
+    const padY = 28;
+    const cellW = Math.min(92, (width - padX * 2) / G13_COLS.length);
+    const cellH = Math.min(58, (height - padY * 2) / G13_ROWS);
+    const gridW = cellW * G13_COLS.length;
+    const gridH = cellH * G13_ROWS;
+    const ox = (width - gridW) * 0.5;
+    const oy = (height - gridH) * 0.5 + 8;
+    return { ox, oy, cellW, cellH };
+  }
+
+  _bindEvents() {
+    const canvas = this.canvasCtrl.canvas;
+
+    this.scope.on(canvas, 'click', (e) => {
+      if (this.phase !== 'playing') return;
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const { ox, oy, cellW, cellH } = this._getGridLayout();
+      const c = Math.floor((x - ox) / cellW);
+      const r = Math.floor((y - oy) / cellH);
+      const cell = this._getCell(c, r);
+      if (cell) {
+        this.audio.playClick();
+        this._digCell(cell, 'Streamer', '#ffd700', null);
+      }
+    });
+
+    this.scope.on(this.btnRadar, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._triggerRadarPing('Streamer', '#00f0ff', null);
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatDig(payload);
+    });
+  }
+
+  _handleChatDig(payload) {
+    // 1. Radar / Sonar word
+    if (payload.words.some((w) => G13_RADAR_WORDS.has(w))) {
+      this._triggerRadarPing(payload.displayName, payload.userColor, payload);
+      return;
+    }
+
+    // 2. Direct coordinate like "b3", "c4", "a 1"
+    let targetCell = null;
+    for (const w of payload.words) {
+      const m = /^([a-f])([1-5])$/.exec(w);
+      if (m) {
+        const c = m[1].charCodeAt(0) - 97;
+        const r = parseInt(m[2], 10) - 1;
+        targetCell = this._getCell(c, r);
+        if (targetCell) break;
+      }
+    }
+
+    if (!targetCell && payload.words.length >= 2) {
+      const colW = payload.words.find((w) => /^[a-f]$/.test(w));
+      const rowW = payload.words.find((w) => /^[1-5]$/.test(w));
+      if (colW && rowW) {
+        targetCell = this._getCell(colW.charCodeAt(0) - 97, parseInt(rowW, 10) - 1);
+      }
+    }
+
+    // 3. Directional movement from cursor
+    if (!targetCell) {
+      let { c, r } = this.cursor;
+      if (payload.words.includes('norte') || payload.words.includes('arriba')) r = Math.max(0, r - 1);
+      else if (payload.words.includes('sur') || payload.words.includes('abajo')) r = Math.min(G13_ROWS - 1, r + 1);
+      else if (payload.words.includes('este') || payload.words.includes('derecha')) c = Math.min(G13_COLS.length - 1, c + 1);
+      else if (payload.words.includes('oeste') || payload.words.includes('izquierda')) c = Math.max(0, c - 1);
+      else if (payload.words.includes('centro')) { c = 2; r = 2; }
+      else if (payload.words.includes('esquina')) { c = Math.random() < 0.5 ? 0 : 5; r = Math.random() < 0.5 ? 0 : 4; }
+      else {
+        // Hash any other normal word to an undug tile
+        const undug = this.grid.filter((cell) => !cell.dug);
+        if (undug.length > 0) {
+          let h = 0;
+          for (let i = 0; i < payload.primaryWord.length; i++) h = (h * 31 + payload.primaryWord.charCodeAt(i)) % undug.length;
+          targetCell = undug[h];
+        }
+      }
+      if (!targetCell) {
+        targetCell = this._getCell(c, r);
+        if (targetCell && targetCell.dug) {
+          // Pick nearest undug neighbor
+          const undug = this.grid.filter((cell) => !cell.dug);
+          undug.sort((a, b) => (Math.abs(a.c - c) + Math.abs(a.r - r)) - (Math.abs(b.c - c) + Math.abs(b.r - r)));
+          targetCell = undug[0] || targetCell;
+        }
+      }
+    }
+
+    if (targetCell) {
+      this._digCell(targetCell, payload.displayName, payload.userColor, payload);
+    }
+  }
+
+  _nearestHiddenChestDist(c, r) {
+    let best = 99;
+    for (const cell of this.grid) {
+      if (!cell.dug && cell.type === 'chest') {
+        const d = Math.abs(cell.c - c) + Math.abs(cell.r - r);
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  }
+
+  _triggerRadarPing(user, color, payload) {
+    const hiddenChests = this.grid.filter((cell) => !cell.dug && cell.type === 'chest');
+    if (hiddenChests.length === 0) return;
+    const target = hiddenChests[Math.floor(Math.random() * hiddenChests.length)];
+    // Give approximate zone hint (column OR row) without giving both
+    const hintText = Math.random() < 0.5
+      ? `Columna ${G13_COLS[target.c]}`
+      : `Fila ${target.r + 1}`;
+
+    this.pings.push({ c: target.c, r: target.r, life: 1.4, maxLife: 1.4 });
+    this._award(user, color, 20);
+    this.audio.playTone(840, 'sine', 0.12, 0, 0.25);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: `📡 ${hintText}`, accent: 'cyan' });
+    }
+    if (this.elStatus) {
+      this.elStatus.textContent = `📡 ¡Sonar de ${user}! Señal dorada detectada cerca de: ${hintText}.`;
+    }
+    this._renderLeaderboard();
+  }
+
+  _digCell(cell, user, color, payload) {
+    this.cursor = { c: cell.c, r: cell.r };
+    if (cell.dug) return;
+
+    cell.dug = true;
+    cell.revealAnim = 1.0;
+    cell.by = user;
+    this.dugCount++;
+
+    const dist = this._nearestHiddenChestDist(cell.c, cell.r);
+    cell.heat = dist <= 1 ? 2 : (dist <= 2 ? 1 : 0);
+
+    let tag = `❄️ ${cell.coord}`;
+    let accent = 'cyan';
+
+    if (cell.type === 'chest') {
+      this.chestsFound++;
+      this._award(user, color, 150);
+      this.audio.playCorrect();
+      this.confetti.blast(45);
+      tag = `👑 COFRE ${cell.coord} +150`;
+      accent = 'gold';
+      if (this.elStatus) {
+        this.elStatus.textContent = `👑 ¡${user} desenterró un Cofre Legendario en ${cell.coord} (${this.chestsFound}/${this.targetChests})!`;
+      }
+    } else if (cell.type === 'gift') {
+      this._award(user, color, 50);
+      this.audio.playTone(760, 'triangle', 0.08, 0, 0.28);
+      tag = `🎁 REGALO ${cell.coord} +50`;
+      accent = 'cyan';
+      if (this.elStatus) {
+        this.elStatus.textContent = `🎁 ${user} halló un regalo en ${cell.coord} (+50 pts). Calor: ${cell.heat === 2 ? '🔥 ¡ARDE!' : (cell.heat === 1 ? '🟡 Tibio' : '❄️ Frío')}`;
+      }
+    } else if (cell.type === 'coal') {
+      this.score = Math.max(0, this.score - 20);
+      this.audio.playWrong();
+      tag = `🪨 CARBÓN ${cell.coord}`;
+      accent = 'pink';
+      if (this.elStatus) {
+        this.elStatus.textContent = `🪨 ¡Ups! ${user} picó carbón congelado en ${cell.coord}.`;
+      }
+    } else {
+      this._award(user, color, 15);
+      this.audio.playTone(540, 'sine', 0.06, 0, 0.2);
+      const heatLabel = cell.heat === 2 ? '🔥 ARDE' : (cell.heat === 1 ? '🟡 TIBIO' : '❄️ FRÍO');
+      tag = `${cell.coord} ${heatLabel}`;
+      accent = cell.heat === 2 ? 'gold' : 'cyan';
+      if (this.elStatus) {
+        this.elStatus.textContent = `⛏️ ${user} excavó ${cell.coord} → ${heatLabel} respecto al cofre más cercano.`;
+      }
+    }
+
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: payload.words.slice(0, 2), tag, accent });
+    }
+
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    if (this.chestsFound >= this.targetChests) {
+      this._finishMap(true);
+    }
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _updateHUD() {
+    if (this.elChests) this.elChests.textContent = `${this.chestsFound} / ${this.targetChests}`;
+    if (this.elDug) this.elDug.textContent = `${this.dugCount} / ${this.grid.length}`;
+    if (this.elScore) this.elScore.textContent = String(this.score);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🗺️ Exploradores: escribe a1..f5 o radar...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishMap(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Exploradores de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `👑 ¡TODOS LOS TESOROS HALLADOS! Puntos: ${this.score} · Explorador MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      // Reveal remaining chests on timeout
+      this.grid.forEach((cell) => { if (cell.type === 'chest') cell.dug = true; });
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Tiempo agotado: ${this.chestsFound}/${this.targetChests} cofres encontrados. Pulsa Reiniciar.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        const pct = (this.timeLeft / this.duration) * 100;
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 25);
+      }
+      if (this.timeLeft <= 0) this._finishMap(false);
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const { ox, oy, cellW, cellH } = this._getGridLayout();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Column headers (A-F) and Row headers (1-5)
+    ctx.font = '700 12px "Rajdhani", sans-serif';
+    ctx.fillStyle = '#00f0ff';
+    for (let c = 0; c < G13_COLS.length; c++) {
+      ctx.fillText(G13_COLS[c], ox + c * cellW + cellW * 0.5, oy - 12);
+    }
+    for (let r = 0; r < G13_ROWS; r++) {
+      ctx.fillText(String(r + 1), ox - 16, oy + r * cellH + cellH * 0.5);
+    }
+
+    // Draw grid tiles
+    for (const cell of this.grid) {
+      if (cell.revealAnim > 0) cell.revealAnim = Math.max(0, cell.revealAnim - dt * 3);
+      const x = ox + cell.c * cellW + 3;
+      const y = oy + cell.r * cellH + 3;
+      const w = cellW - 6;
+      const h = cellH - 6;
+
+      const isCursor = cell.c === this.cursor.c && cell.r === this.cursor.r;
+      if (!cell.dug) {
+        ctx.fillStyle = 'rgba(28, 18, 56, 0.9)';
+        ctx.strokeStyle = isCursor ? '#ffe600' : 'rgba(0, 240, 255, 0.35)';
+        ctx.lineWidth = isCursor ? 2.5 : 1.4;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = '700 12px "Rajdhani", sans-serif';
+        ctx.fillStyle = 'rgba(200, 232, 255, 0.65)';
+        ctx.fillText(cell.coord, x + w * 0.5, y + h * 0.5);
+      } else {
+        const bgCol = cell.type === 'chest'
+          ? 'rgba(255, 230, 0, 0.28)'
+          : (cell.type === 'gift' ? 'rgba(0, 240, 255, 0.22)' : (cell.type === 'coal' ? 'rgba(255, 30, 66, 0.24)' : 'rgba(10, 6, 22, 0.72)'));
+        const strokeCol = cell.type === 'chest'
+          ? '#ffe600'
+          : (cell.type === 'gift' ? '#00f0ff' : (cell.type === 'coal' ? '#ff1e42' : (cell.heat === 2 ? '#ff6600' : 'rgba(255,255,255,0.12)')));
+
+        ctx.fillStyle = bgCol;
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = cell.type === 'chest' ? 2.6 : 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        const icon = cell.type === 'chest'
+          ? '👑'
+          : (cell.type === 'gift' ? '🎁' : (cell.type === 'coal' ? '🪨' : (cell.heat === 2 ? '🔥' : (cell.heat === 1 ? '🟡' : '❄️'))));
+        ctx.font = cell.type === 'chest' ? '24px sans-serif' : '18px sans-serif';
+        ctx.fillText(icon, x + w * 0.5, y + h * 0.5);
+      }
+    }
+
+    // Radar sonar pings
+    for (let i = this.pings.length - 1; i >= 0; i--) {
+      const p = this.pings[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.pings.splice(i, 1);
+        continue;
+      }
+      const px = ox + (p.c + 0.5) * cellW;
+      const py = oy + (p.r + 0.5) * cellH;
+      const prog = 1 - p.life / p.maxLife;
+      ctx.globalAlpha = p.life / p.maxLife;
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(px, py, 12 + prog * 95, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🗺️ ¡Nuevo mapa invernal! Escribe coordenadas (a1..f5), rumbos o "radar".';
+    }
+  }
+}
+
+gameRegistry.register('game-13', Game13MapaTesoro, {
+  title: 'Mapa del Tesoro',
+  subtitle: 'Invernal',
+  icon: '🗺️',
+  category: 'Estrategia',
+  accent: 'cyan',
+  implemented: true,
+  chatMode: 'Coordenadas (a1..f5), direcciones y sonar radar para excavar cofres',
+  description: 'Excava la cuadrícula nevada de Leonida usando coordenadas y pistas del chat para desenterrar 5 cofres.',
+  chatHint: 'Excava con coordenadas (a1..f5), direcciones (norte, sur, este, oeste) o escanea con "radar".',
+  keywords: ['a1', 'c3', 'e4', 'norte', 'sur', 'radar'],
+  instructions: [
+    '<strong>Excava con Coordenadas:</strong> Escribe casillas como <em>a1, b3, d4, f5</em> o rumbos (<em>norte, sur, este, oeste, centro</em>) en <strong>#imarixu</strong>.',
+    '<strong>Calor y Radar:</strong> Cada excavación indica si estás 🔥 Ardiendo, 🟡 Tibio o ❄️ Frío; escribe <em>radar</em> para lanzar un sonar.',
+    '<strong>Meta:</strong> Encuentra los <strong>5 Cofres Legendarios 👑</strong> antes de que acabe el tiempo.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game14-caldero-pociones.js
+// ==========================================
+/**
+ * Minijuego 14: Caldero de Pociones Festivas (Chat Alchemy · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Un caldero burbujeante en Canvas cuyo color, efectos mágicos y puntuación
+ *   cambian en tiempo real según los ingredientes que escribe #imarixu
+ *   (sin comandos ! ni /):
+ *   * DULCE (azucar, miel, canela, cacao, jengibre, turron) -> Dorado cálido
+ *   * HIELO (nieve, hielo, menta, cristal, escarcha)        -> Cian ártico
+ *   * FUEGO (fuego, chispa, ponche, brasa, picante)         -> Magenta ardiente
+ *   * MAGIA (estrella, oro, magia, luz, brillo, muerdago)   -> Violeta neón
+ *   * CAOS  (carbon, grinch, ajo, sapo)                     -> Humo verde travieso!
+ * - Meta: embotellar 6 Pociones Festivas en 75 segundos.
+ */
+
+
+
+
+
+const G14_ELEMENTS = {
+  dulce: {
+    label: 'DULCE', icon: '🍯', rgb: [255, 188, 0],
+    words: new Set(['azucar', 'miel', 'canela', 'cacao', 'chocolate', 'jengibre', 'turron', 'galleta', 'vainilla', 'dulce', 'caramelo'])
+  },
+  hielo: {
+    label: 'HIELO', icon: '❄️', rgb: [0, 240, 255],
+    words: new Set(['nieve', 'hielo', 'menta', 'cristal', 'escarcha', 'invierno', 'frio', 'polar', 'copo'])
+  },
+  fuego: {
+    label: 'FUEGO', icon: '🔥', rgb: [255, 30, 127],
+    words: new Set(['fuego', 'chispa', 'ponche', 'brasa', 'picante', 'calor', 'llama', 'sidra', 'vino', 'especias'])
+  },
+  magia: {
+    label: 'MAGIA', icon: '✨', rgb: [168, 70, 255],
+    words: new Set(['estrella', 'oro', 'magia', 'luz', 'brillo', 'muerdago', 'hada', 'neon', 'polvo', 'suerte', 'deseo'])
+  }
+};
+
+const G14_CHAOS_WORDS = new Set(['carbon', 'grinch', 'ajo', 'cebolla', 'sapo', 'veneno', 'calcetin']);
+
+const G14_RECIPES = [
+  { name: 'Elixir Solar de Vicefest', needs: ['dulce', 'fuego', 'magia'] },
+  { name: 'Poción de Ventisca Cian', needs: ['hielo', 'magia', 'hielo'] },
+  { name: 'Brebaje de Jengibre Ardiente', needs: ['dulce', 'fuego', 'dulce'] },
+  { name: 'Néctar de Estrella Polar', needs: ['hielo', 'dulce', 'magia'] },
+  { name: 'Ponche Neón de Nochebuena', needs: ['fuego', 'magia', 'fuego'] },
+  { name: 'Fórmula Secreta de Santa', needs: ['dulce', 'hielo', 'fuego'] }
+];
+
+class Game14CalderoPociones extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 75;
+    this.targetPotions = 6;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._startNextRecipe();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.brewed = 0;
+    this.score = 0;
+    this.liquidRgb = [0, 210, 255];
+    this.targetRgb = [0, 210, 255];
+    this.chaosSmoke = 0;
+    this.bubbles = [];
+    this.splashes = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+    this.recipe = null;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🧪 REGLAS</span>
+          <span>Prepara <strong>${this.targetPotions} pociones</strong> en ${this.duration}s: cada palabra de <strong>#imarixu</strong> lanza un ingrediente (<em>miel/cacao</em>=Dulce, <em>nieve/menta</em>=Hielo, <em>fuego/ponche</em>=Fuego, <em>estrella/magia</em>=Magia) que cambia color y efecto.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">POCIONES LISTAS</span>
+            <span class="chip-val green" data-role="brewed">0 / ${this.targetPotions}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">EFECTO ACTIVO</span>
+            <span class="chip-val cyan" data-role="effect">ESTABLE</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-song-board ag-compact-board">
+          <div class="ag-board-meta">
+            <span class="ag-pill-pink" data-role="recipe-name">🧪 Receta</span>
+            <div class="ag-order-steps" data-role="recipe-slots"></div>
+          </div>
+        </div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🧪 ¡El caldero hierve! Escribe ingredientes en #imarixu para completar la receta.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-add-ing"><span>✨</span> Añadir Ingrediente</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elBrewed = q('brewed');
+    this.elEffect = q('effect');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elRecipeName = q('recipe-name');
+    this.elRecipeSlots = q('recipe-slots');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnAdd = q('btn-add-ing');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 280,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#100424');
+    grad.addColorStop(0.6, '#1f083c');
+    grad.addColorStop(1, '#080212');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+    this._bgCache = bg;
+  }
+
+  _startNextRecipe() {
+    const template = G14_RECIPES[this.brewed % G14_RECIPES.length];
+    this.recipe = {
+      name: template.name,
+      slots: template.needs.map((elKey) => ({ elKey, filled: false }))
+    };
+
+    const sampleKeywords = [];
+    const sampleMap = { dulce: ['miel', 'cacao'], hielo: ['nieve', 'menta'], fuego: ['fuego', 'ponche'], magia: ['estrella', 'magia'] };
+    template.needs.forEach((k) => {
+      sampleMap[k].forEach((w) => { if (!sampleKeywords.includes(w)) sampleKeywords.push(w); });
+    });
+
+    this.updateChatContext({
+      chatHint: `Receta "${template.name}": añade ${template.needs.map((k) => G14_ELEMENTS[k].label).join(' + ')}.`,
+      keywords: sampleKeywords.slice(0, 6),
+      simPhrases: [...sampleKeywords, 'canela', 'hielo', 'brillo', 'chispa']
+    });
+
+    if (this.elRecipeName) this.elRecipeName.textContent = `🧪 ${template.name}`;
+    this._renderRecipeSlots();
+    this._updateHUD();
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnAdd, 'click', () => {
+      if (this.phase !== 'playing' || !this.recipe) return;
+      this.audio.playClick();
+      const nextSlot = this.recipe.slots.find((s) => !s.filled);
+      if (nextSlot) {
+        this._tossIngredient(nextSlot.elKey, G14_ELEMENTS[nextSlot.elKey].label.toLowerCase(), 'Streamer', '#ffd700', null);
+      }
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing' || !this.recipe) return;
+
+      // Check chaos word
+      const chaosW = payload.words.find((w) => G14_CHAOS_WORDS.has(w));
+      if (chaosW) {
+        this.chaosSmoke = 2.6;
+        this.targetRgb = [60, 230, 80];
+        this.score = Math.max(0, this.score - 10);
+        this.audio.playWrong();
+        this.markChatHit(payload, { matchedWords: [chaosW], tag: '☠️ CAOS VERDE', accent: 'pink' });
+        this._addSplash(`☠️ ${chaosW.toUpperCase()}!`, '#00e676');
+        if (this.elEffect) this.elEffect.textContent = 'HUMO TÓXICO';
+        if (this.elStatus) this.elStatus.textContent = `🧌 ¡${payload.displayName} echó "${chaosW}" al caldero! Humo verde travieso.`;
+        this._updateHUD();
+        return;
+      }
+
+      // Check known element ingredients
+      let foundEl = null;
+      let matchedWord = payload.primaryWord;
+      for (const [elKey, def] of Object.entries(G14_ELEMENTS)) {
+        const hit = payload.words.find((w) => def.words.has(w));
+        if (hit) {
+          foundEl = elKey;
+          matchedWord = hit;
+          break;
+        }
+      }
+
+      if (foundEl) {
+        this._tossIngredient(foundEl, matchedWord, payload.displayName, payload.userColor, payload);
+      } else {
+        // Any normal word acts as wildcard aroma (+15 pts & shifts tint)
+        this._award(payload.displayName, payload.userColor, 15);
+        this.targetRgb = [
+          120 + (payload.primaryWord.charCodeAt(0) * 19) % 135,
+          100 + (payload.primaryWord.length * 29) % 150,
+          200
+        ];
+        this.audio.playTone(580, 'sine', 0.06, 0, 0.2);
+        this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '🌿 AROMA +15', accent: 'cyan' });
+        this._addSplash(`🌿 ${payload.primaryWord.toUpperCase()}`, '#00f0ff');
+        this._updateHUD();
+        this._renderLeaderboard();
+      }
+    });
+  }
+
+  _tossIngredient(elKey, word, user, userColor, payload) {
+    const def = G14_ELEMENTS[elKey];
+    this.targetRgb = [...def.rgb];
+    const colorHex = `rgb(${def.rgb.join(',')})`;
+
+    const slot = this.recipe.slots.find((s) => !s.filled && s.elKey === elKey);
+    const pts = slot ? 35 : 15;
+    if (slot) slot.filled = true;
+
+    this._award(user, userColor, pts);
+    this.audio.playTone(slot ? 800 : 620, 'triangle', 0.08, 0, 0.28);
+    this._addSplash(`${def.icon} ${word.toUpperCase()}`, colorHex);
+
+    if (this.elEffect) this.elEffect.textContent = `${def.icon} ${def.label}`;
+    if (payload) {
+      this.markChatHit(payload, {
+        matchedWords: [word],
+        tag: slot ? `${def.icon} RECETA +${pts}` : `${def.icon} EXTRA +${pts}`,
+        accent: slot ? 'gold' : 'cyan'
+      });
+    }
+
+    this._renderRecipeSlots();
+    this._renderLeaderboard();
+
+    if (this.recipe.slots.every((s) => s.filled)) {
+      this.brewed++;
+      this.timeLeft = Math.min(this.duration, this.timeLeft + 4);
+      this._award(user, userColor, 130);
+      this.audio.playCorrect();
+      this.confetti.blast(45);
+      this._addSplash(`🧪 ¡${this.recipe.name.toUpperCase()}! +130`, '#ffe600');
+      if (this.elStatus) {
+        this.elStatus.textContent = `✨ ¡${user} completó "${this.recipe.name}" (+130 pts · +4s)!`;
+      }
+      if (this.brewed >= this.targetPotions) {
+        this._finishAlchemy(true);
+      } else {
+        this._startNextRecipe();
+      }
+    } else if (this.elStatus) {
+      this.elStatus.textContent = `🧪 ${user} añadió ${def.icon} ${word.toUpperCase()} (${slot ? '¡Ingrediente exacto!' : 'toque extra'}).`;
+    }
+    this._updateHUD();
+  }
+
+  _renderRecipeSlots() {
+    if (!this.elRecipeSlots || !this.recipe) return;
+    this.elRecipeSlots.innerHTML = this.recipe.slots.map((s) => {
+      const def = G14_ELEMENTS[s.elKey];
+      return `<span class="ag-pill-${s.filled ? 'gold' : 'cyan'}">${s.filled ? '✅' : def.icon} ${def.label}</span>`;
+    }).join('');
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _addSplash(text, color) {
+    if (this.splashes.length > (perfManager.isFluid() ? 8 : 16)) this.splashes.shift();
+    this.splashes.push({ text, color, life: 1.3, maxLife: 1.3 });
+  }
+
+  _updateHUD() {
+    if (this.elBrewed) this.elBrewed.textContent = `${this.brewed} / ${this.targetPotions}`;
+    if (this.elScore) this.elScore.textContent = String(this.score);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🧪 Alquimistas: escribe ingredientes para el caldero...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishAlchemy(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Alquimistas de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏆 ¡${this.targetPotions} POCIONES FESTIVAS LISTAS! Puntos: ${this.score} · Maestro: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Tiempo agotado: ${this.brewed}/${this.targetPotions} pociones. Pulsa Reiniciar.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.chaosSmoke > 0) this.chaosSmoke = Math.max(0, this.chaosSmoke - dt);
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        const pct = (this.timeLeft / this.duration) * 100;
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 25);
+      }
+      if (this.timeLeft <= 0) this._finishAlchemy(false);
+    }
+
+    // Smooth liquid color blend
+    for (let i = 0; i < 3; i++) {
+      this.liquidRgb[i] += (this.targetRgb[i] - this.liquidRgb[i]) * Math.min(1, dt * 4);
+    }
+    const liqCol = `rgb(${Math.round(this.liquidRgb[0])}, ${Math.round(this.liquidRgb[1])}, ${Math.round(this.liquidRgb[2])})`;
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const cx = width * 0.5;
+    const cy = height * 0.62;
+    const maxB = perfManager.isFluid() ? 10 : 22;
+    if (this.bubbles.length < maxB && Math.random() < 0.35) {
+      this.bubbles.push({
+        x: cx + (Math.random() - 0.5) * 120,
+        y: cy - 30,
+        r: 4 + Math.random() * 8,
+        vy: 38 + Math.random() * 44,
+        life: 1.4,
+        maxLife: 1.4
+      });
+    }
+
+    // Rising magic bubbles & smoke
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i];
+      b.life -= dt;
+      b.y -= b.vy * dt;
+      if (b.life <= 0) {
+        this.bubbles.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = (b.life / b.maxLife) * 0.75;
+      ctx.strokeStyle = liqCol;
+      ctx.fillStyle = liqCol;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(b.x + Math.sin(this.animTime * 4 + i) * 6, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Cauldron glowing liquid pool
+    ctx.fillStyle = liqCol;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 32, 82, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cauldron body
+    ctx.fillStyle = '#18112b';
+    ctx.strokeStyle = liqCol;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy + 6, 86, 0.08 * Math.PI, 0.92 * Math.PI);
+    ctx.lineTo(cx - 82, cy - 30);
+    ctx.lineTo(cx + 82, cy - 30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cauldron rim
+    ctx.strokeStyle = '#ffe600';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 32, 86, 22, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Progress label on cauldron belly
+    if (this.recipe) {
+      const done = this.recipe.slots.filter((s) => s.filled).length;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 18px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${done} / ${this.recipe.slots.length} ESENCIAS`, cx, cy + 28);
+    }
+
+    // Splashes
+    ctx.textAlign = 'center';
+    for (let i = this.splashes.length - 1; i >= 0; i--) {
+      const sp = this.splashes[i];
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        this.splashes.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = sp.life / sp.maxLife;
+      ctx.font = '700 17px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = sp.color;
+      ctx.fillText(sp.text, cx, cy - 72 - (1 - sp.life / sp.maxLife) * 44);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._startNextRecipe();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🧪 ¡Caldero limpio! Escribe ingredientes en #imarixu para preparar pociones.';
+    }
+  }
+}
+
+gameRegistry.register('game-14', Game14CalderoPociones, {
+  title: 'Caldero de Pociones',
+  subtitle: 'Festivas',
+  icon: '🧪',
+  category: 'Festivo',
+  accent: 'pink',
+  implemented: true,
+  chatMode: 'Las palabras del chat actúan como ingredientes que alteran color, efecto y puntuación',
+  description: 'Lanza ingredientes desde el chat al caldero burbujeante para cambiar color, efecto y embotellar 6 pociones.',
+  chatHint: 'Ingredientes: miel/cacao (Dulce), nieve/menta (Hielo), fuego/ponche (Fuego), estrella/magia (Magia).',
+  keywords: ['miel', 'nieve', 'fuego', 'estrella', 'cacao', 'magia'],
+  instructions: [
+    '<strong>Lanza Ingredientes por Chat:</strong> Palabras como <em>miel, cacao, canela</em> (Dulce), <em>nieve, menta</em> (Hielo), <em>fuego, ponche</em> (Fuego) o <em>estrella, magia</em> (Magia) transforman el caldero.',
+    '<strong>Evita el Caos:</strong> Echar <em>carbon, grinch, ajo</em> libera humo verde travieso.',
+    '<strong>Meta:</strong> Embotella <strong>6 Pociones Festivas</strong> en 75 segundos.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game15-bolas-nieve.js
+// ==========================================
+/**
+ * Minijuego 15: Batalla de Bolas de Nieve (Chat Aiming Gallery · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Tablero nevado de 3x3 zonas (Izquierda/Centro/Derecha × Arriba/Medio/Abajo)
+ *   con objetivos móviles (🧌 Grinch +60, ⛄ Muñeco +40, 🎯 Diana VIP +100,
+ *   🎅 Ayudante aliado -25).
+ * - Las palabras normales de #imarixu (sin comandos ! ni /) apuntan y lanzan:
+ *   * Zonas: izquierda, centro, derecha, arriba, medio, abajo
+ *   * Auto-fijado: grinch, muneco, diana, oro
+ *   * Ráfaga: mega, gigante, rafaga, ventisca, bomba (lanza 3 bolas en abanico)
+ *   * Cualquier otra palabra lanza una bola rápida hacia el tablero.
+ * - También puedes hacer clic/tocar directamente sobre cualquier objetivo.
+ */
+
+
+
+
+
+const G15_LEFT = new Set(['izquierda', 'izq', 'oeste', 'lado1']);
+const G15_CENTER = new Set(['centro', 'medio', 'mitad']);
+const G15_RIGHT = new Set(['derecha', 'der', 'este', 'lado3']);
+const G15_TOP = new Set(['arriba', 'tejado', 'alto', 'cielo', 'norte']);
+const G15_BOTTOM = new Set(['abajo', 'suelo', 'bajo', 'trinchera', 'sur']);
+const G15_SPREAD = new Set(['mega', 'gigante', 'rafaga', 'ventisca', 'bomba', 'triple', 'hielo', 'tormenta']);
+
+class Game15BolasNieve extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 65;
+    this.targetScore = 850;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.score = 0;
+    this.hits = 0;
+    this.combo = 1;
+    this.targets = [];
+    this.snowballs = []; // { x, y, tx, ty, sx, sy, t, dur, r, author, color, label }
+    this.splats = [];
+    this.playerScores = new Map();
+    this.spawnTimer = 0.35;
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">❄️ REGLAS</span>
+          <span>Alcanza <strong>${this.targetScore} pts</strong> en ${this.duration}s: el chat de <strong>#imarixu</strong> apunta y dispara bolas (<em>izquierda/centro/derecha</em>, <em>arriba/abajo</em>, <em>grinch/diana/muneco</em> o <em>rafaga/mega</em>). ¡No dispares a 🎅!</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS (META ${this.targetScore})</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">IMPACTOS</span>
+            <span class="chip-val green" data-role="hits">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">COMBO</span>
+            <span class="chip-val cyan" data-role="combo">x1</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">❄️ ¡Batalla abierta! Escribe zona (izquierda, centro, derecha, arriba) u objetivo (grinch, diana, rafaga) en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-volley"><span>❄️</span> Ráfaga x3</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elScore = q('score');
+    this.elHits = q('hits');
+    this.elCombo = q('combo');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnVolley = q('btn-volley');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0a1230');
+    grad.addColorStop(0.55, '#190e3c');
+    grad.addColorStop(1, '#0e0720');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // 3x3 shooting gallery zone grid
+    g.strokeStyle = 'rgba(0, 240, 255, 0.14)';
+    g.setLineDash([6, 8]);
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(width / 3, 24); g.lineTo(width / 3, height - 30);
+    g.moveTo((width * 2) / 3, 24); g.lineTo((width * 2) / 3, height - 30);
+    g.moveTo(16, height * 0.35); g.lineTo(width - 16, height * 0.35);
+    g.moveTo(16, height * 0.66); g.lineTo(width - 16, height * 0.66);
+    g.stroke();
+    g.setLineDash([]);
+
+    g.textAlign = 'center';
+    g.font = '700 11px "Rajdhani", sans-serif';
+    g.fillStyle = 'rgba(186, 249, 255, 0.55)';
+    g.fillText('IZQUIERDA', width / 6, 16);
+    g.fillText('CENTRO', width / 2, 16);
+    g.fillText('DERECHA', (width * 5) / 6, 16);
+
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Apunta por zona (izquierda, centro, derecha, arriba) o fija objetivo (grinch, muneco, diana, rafaga).',
+      keywords: ['izquierda', 'centro', 'derecha', 'grinch', 'diana', 'rafaga'],
+      simPhrases: ['grinch', 'diana', 'izquierda', 'centro', 'derecha', 'arriba muneco', 'rafaga mega', 'lanzar nieve']
+    });
+  }
+
+  _bindEvents() {
+    const canvas = this.canvasCtrl.canvas;
+
+    this.scope.on(canvas, 'click', (e) => {
+      if (this.phase !== 'playing') return;
+      const rect = canvas.getBoundingClientRect();
+      this.audio.playClick();
+      this._launchSnowball(e.clientX - rect.left, e.clientY - rect.top, 'Streamer', '#ffd700', 14);
+    });
+
+    this.scope.on(this.btnVolley, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      const { width, height } = this.canvasCtrl.getSize();
+      this._launchSnowball(width * 0.22, height * 0.45, 'Streamer', '#00f0ff', 16);
+      this._launchSnowball(width * 0.50, height * 0.35, 'Streamer', '#00f0ff', 16);
+      this._launchSnowball(width * 0.78, height * 0.45, 'Streamer', '#00f0ff', 16);
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatThrow(payload);
+    });
+  }
+
+  _handleChatThrow(payload) {
+    const { width, height } = this.canvasCtrl.getSize();
+    const isSpread = payload.words.some((w) => G15_SPREAD.has(w));
+
+    // 1. Check direct target lock-on words (grinch / muneco / diana / oro)
+    const lockMatch = (kind) => this.targets.find((t) => t.kind === kind);
+    let lockedTarget = null;
+    if (payload.words.includes('grinch')) lockedTarget = lockMatch('grinch');
+    else if (payload.words.includes('diana') || payload.words.includes('oro')) lockedTarget = lockMatch('vip');
+    else if (payload.words.includes('muneco') || payload.words.includes('nieve')) lockedTarget = lockMatch('snowman');
+
+    if (isSpread) {
+      const hostile = this.targets.filter((t) => t.kind !== 'ally');
+      for (let i = 0; i < 3; i++) {
+        const tgt = hostile[i];
+        const tx = tgt ? tgt.x : width * (0.2 + i * 0.3);
+        const ty = tgt ? tgt.y : height * (0.32 + (i % 2) * 0.22);
+        this._launchSnowball(tx, ty, payload.displayName, payload.userColor, 17);
+      }
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '❄️ RÁFAGA x3', accent: 'gold' });
+      return;
+    }
+
+    if (lockedTarget) {
+      this._launchSnowball(lockedTarget.x + lockedTarget.vx * 0.25, lockedTarget.y, payload.displayName, payload.userColor, 15);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: `🎯 ${lockedTarget.icon} FIJADO`, accent: 'gold' });
+      return;
+    }
+
+    // 2. Zone coordinates
+    let col = -1;
+    let row = -1;
+    if (payload.words.some((w) => G15_LEFT.has(w))) col = 0;
+    else if (payload.words.some((w) => G15_CENTER.has(w))) col = 1;
+    else if (payload.words.some((w) => G15_RIGHT.has(w))) col = 2;
+
+    if (payload.words.some((w) => G15_TOP.has(w))) row = 0;
+    else if (payload.words.some((w) => G15_BOTTOM.has(w))) row = 2;
+    else if (payload.words.includes('medio')) row = 1;
+
+    // Aim at a hostile target inside requested zone if present, else center of zone
+    const colMin = col >= 0 ? (col * width) / 3 : 0;
+    const colMax = col >= 0 ? ((col + 1) * width) / 3 : width;
+    const zoneTarget = this.targets.find((t) => t.kind !== 'ally' && t.x >= colMin && t.x <= colMax);
+
+    const tx = zoneTarget
+      ? zoneTarget.x + zoneTarget.vx * 0.2
+      : (col >= 0 ? (col + 0.5) * (width / 3) : width * (0.18 + Math.random() * 0.64));
+    const ty = zoneTarget
+      ? zoneTarget.y
+      : (row >= 0 ? height * (0.2 + row * 0.27) : height * (0.22 + Math.random() * 0.52));
+
+    this._launchSnowball(tx, ty, payload.displayName, payload.userColor, 14);
+    this.markChatHit(payload, {
+      matchedWords: payload.words.slice(0, 2),
+      tag: col >= 0 ? `❄️ ZONA ${['IZQ', 'CENTRO', 'DER'][col]}` : '❄️ BOLA',
+      accent: 'cyan'
+    });
+  }
+
+  _launchSnowball(tx, ty, author, color, r = 14) {
+    const { width, height } = this.canvasCtrl.getSize();
+    const maxBalls = perfManager.isFluid() ? 14 : 28;
+    if (this.snowballs.length >= maxBalls) this.snowballs.shift();
+
+    this.snowballs.push({
+      sx: width * 0.5 + (Math.random() - 0.5) * 80,
+      sy: height - 18,
+      tx,
+      ty,
+      x: width * 0.5,
+      y: height - 18,
+      t: 0,
+      dur: 0.36,
+      r,
+      author,
+      color: color || '#00f0ff'
+    });
+    this.audio.playTone(540, 'sine', 0.05, 0, 0.18);
+  }
+
+  _spawnTarget() {
+    const { width, height } = this.canvasCtrl.getSize();
+    const maxT = perfManager.isFluid() ? 5 : 8;
+    if (this.targets.length >= maxT) return;
+
+    const roll = Math.random();
+    let cfg;
+    if (roll < 0.22) cfg = { kind: 'vip', icon: '🎯', pts: 100, speed: 120, r: 22, color: '#ffe600' };
+    else if (roll < 0.58) cfg = { kind: 'grinch', icon: '🧌', pts: 60, speed: 85, r: 24, color: '#00e676' };
+    else if (roll < 0.88) cfg = { kind: 'snowman', icon: '⛄', pts: 40, speed: 65, r: 25, color: '#00f0ff' };
+    else cfg = { kind: 'ally', icon: '🎅', pts: -25, speed: 70, r: 22, color: '#ff1e42' };
+
+    const fromLeft = Math.random() < 0.5;
+    const rowY = [height * 0.22, height * 0.48, height * 0.72][Math.floor(Math.random() * 3)];
+    this.targets.push({
+      ...cfg,
+      x: fromLeft ? -24 : width + 24,
+      y: rowY + (Math.random() - 0.5) * 26,
+      vx: (fromLeft ? 1 : -1) * cfg.speed
+    });
+  }
+
+  _resolveImpact(ball) {
+    const splashR = ball.r + 22;
+    let hitSomething = false;
+
+    for (let i = this.targets.length - 1; i >= 0; i--) {
+      const t = this.targets[i];
+      if (Math.hypot(t.x - ball.tx, t.y - ball.ty) <= t.r + splashR) {
+        hitSomething = true;
+        if (t.kind === 'ally') {
+          this.score = Math.max(0, this.score + t.pts);
+          this.combo = 1;
+          this.audio.playWrong();
+          this._addSplat(t.x, t.y, '🎅 -25 ¡ALIADO!', '#ff1e42');
+        } else {
+          const pts = t.pts;
+          this.score += pts;
+          this.hits++;
+          this.combo = Math.min(5, this.combo + 1);
+          this._award(ball.author, ball.color, pts);
+          this.audio.playTone(t.kind === 'vip' ? 940 : 720, 'triangle', 0.08, 0, 0.28);
+          this._addSplat(t.x, t.y, `${t.icon} +${pts}`, t.color);
+        }
+        this.targets.splice(i, 1);
+        break;
+      }
+    }
+
+    if (!hitSomething) {
+      this._addSplat(ball.tx, ball.ty, '❄️', '#bfefff');
+    }
+
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    if (this.score >= this.targetScore && this.phase === 'playing') {
+      this._finishBattle(true);
+    }
+  }
+
+  _addSplat(x, y, text, color) {
+    if (this.splats.length > (perfManager.isFluid() ? 10 : 20)) this.splats.shift();
+    this.splats.push({ x, y, text, color, life: 0.9, maxLife: 0.9 });
+  }
+
+  _award(name, color, pts) {
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _updateHUD() {
+    if (this.elScore) this.elScore.textContent = String(this.score);
+    if (this.elHits) this.elHits.textContent = String(this.hits);
+    if (this.elCombo) this.elCombo.textContent = `x${this.combo}`;
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">❄️ Tiradores: escribe grinch, diana, izquierda...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishBattle(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Francotiradores de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏆 ¡BATALLA GANADA! ${this.score} pts (${this.hits} impactos) · MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.7' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Fin de la batalla: ${this.score}/${this.targetScore} pts. ¡Pulsa Reiniciar!`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        const pct = (this.timeLeft / this.duration) * 100;
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 25);
+      }
+
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this._spawnTarget();
+        this.spawnTimer = 0.85;
+      }
+
+      for (let i = this.targets.length - 1; i >= 0; i--) {
+        const t = this.targets[i];
+        t.x += t.vx * dt;
+        if (t.x < -45 || t.x > width + 45) {
+          this.targets.splice(i, 1);
+        }
+      }
+
+      for (let i = this.snowballs.length - 1; i >= 0; i--) {
+        const b = this.snowballs[i];
+        b.t += dt / b.dur;
+        if (b.t >= 1) {
+          this._resolveImpact(b);
+          this.snowballs.splice(i, 1);
+          continue;
+        }
+        const p = b.t;
+        const arc = Math.sin(p * Math.PI) * 55;
+        b.x = b.sx + (b.tx - b.sx) * p;
+        b.y = b.sy + (b.ty - b.sy) * p - arc;
+      }
+
+      if (this.timeLeft <= 0 && this.phase === 'playing') {
+        this._finishBattle(false);
+      }
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Draw Targets
+    for (const t of this.targets) {
+      ctx.fillStyle = 'rgba(18, 9, 36, 0.9)';
+      ctx.strokeStyle = t.color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '24px sans-serif';
+      ctx.fillText(t.icon, t.x, t.y + 1);
+    }
+
+    // Draw Snowballs in flight
+    for (const b of this.snowballs) {
+      const scale = 1.35 - b.t * 0.55;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Draw Splats
+    for (let i = this.splats.length - 1; i >= 0; i--) {
+      const s = this.splats[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.splats.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = s.life / s.maxLife;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 18 + (1 - s.life / s.maxLife) * 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 16px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = s.color;
+      ctx.fillText(s.text, s.x, s.y - 16);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '❄️ ¡Nueva batalla de nieve! Escribe zona u objetivo en #imarixu.';
+    }
+  }
+}
+
+gameRegistry.register('game-15', Game15BolasNieve, {
+  title: 'Batalla de Bolas',
+  subtitle: 'de Nieve',
+  icon: '❄️',
+  category: 'Acción Chat',
+  accent: 'cyan',
+  implemented: true,
+  chatMode: 'Las palabras apuntan zonas, fijan objetivos o disparan ráfagas de bolas de nieve',
+  description: 'Galería nevada en Canvas donde las palabras del chat apuntan y lanzan bolas de nieve a objetivos móviles.',
+  chatHint: 'Apunta por zona (izquierda, centro, derecha, arriba) o fija objetivo (grinch, muneco, diana, rafaga).',
+  keywords: ['izquierda', 'centro', 'derecha', 'grinch', 'diana', 'rafaga'],
+  instructions: [
+    '<strong>Apunta y Lanza con el Chat:</strong> Escribe zonas (<em>izquierda, centro, derecha, arriba, abajo</em>), objetivos (<em>grinch, muneco, diana</em>) o <em>rafaga/mega</em> para disparar en abanico.',
+    '<strong>Cuidado con 🎅:</strong> Golpear a un ayudante de Santa resta 25 puntos.',
+    '<strong>Meta:</strong> Alcanza <strong>850 puntos</strong> en 65 segundos.'
+  ]
+});
+
+
+// ==========================================
 // MODULE: js/main.js
 // ==========================================
 /**
