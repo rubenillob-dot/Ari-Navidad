@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-quality="high">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -71,10 +71,14 @@
           <span class="hud-label">🎰 Tiradas Ruleta:</span>
           <span class="hud-value gold" id="header-spin-count">0</span>
         </div>
-        <div class="hud-pill" id="twitch-ws-pill" title="Conexión WebSocket en vivo con el chat de Twitch">
-          <span class="twitch-status-dot connected" id="twitch-ws-dot"></span>
+        <div class="hud-pill hud-pill-chat" id="twitch-ws-pill" title="Conexión WebSocket en vivo con el chat de Twitch">
+          <span class="twitch-dot-wrap">
+            <span class="twitch-status-dot connected" id="twitch-ws-dot"></span>
+            <span class="twitch-ws-ripple" id="twitch-ws-ripple" aria-hidden="true"></span>
+          </span>
           <span class="hud-label">Chat:</span>
           <span class="hud-value" id="twitch-channel-display" style="font-size: 0.92rem; color: var(--gta-cyan);">#imarixu</span>
+          <span class="chat-activity-badge" id="twitch-chat-activity-badge" aria-hidden="true">✦</span>
         </div>
       </div>
 
@@ -85,6 +89,11 @@
         </button>
         <button class="fn-btn fn-btn-gold" id="nav-btn-roulette" onclick="window.ariNavigate('roulette')" title="Ir a la Ruleta">
           <span>🎰</span> Ruleta
+        </button>
+        <button class="quality-toggle-btn" id="quality-toggle" type="button" title="Cambiar calidad visual y animaciones (Alta / Fluida 60 FPS)">
+          <span id="quality-icon">✨</span>
+          <span>FX:</span>
+          <span class="quality-mode-pill" id="quality-text">Alta</span>
         </button>
         <button class="audio-toggle-btn" id="audio-toggle" title="Activar/Desactivar Sonido">
           <span id="audio-icon">🔇</span>

@@ -6,40 +6,366 @@
 
 
 // ==========================================
+// MODULE: js/modules/performance.js
+// ==========================================
+/**
+ * Ari-Navidad Central Performance & Visual Quality Controller
+ * ---------------------------------------------------------------------------
+ * Coordinates 60 FPS stability across Lobby, 25 Minigames, Snow, Confetti,
+ * and Live Chat:
+ * - Quality modes: 'high' (Alta) vs 'fluid' (Fluida / Stream 60 FPS lock).
+ * - Persists mode in localStorage & syncs data-quality / data-perf-mode on DOM.
+ * - Tracks document visibility (auto-pauses rAF loops when tab is hidden)
+ *   and active view context (auto-throttles or pauses decorative layers while
+ *   a Canvas minigame is running).
+ */
+
+const PERF_STORAGE_KEY = 'ari_navidad_quality_mode';
+
+class PerformanceManager {
+  constructor() {
+    this.mode = this._loadInitialMode();
+    this.activeView = 'lobby';
+    this.isHidden = typeof document !== 'undefined' ? Boolean(document.hidden) : false;
+
+    this._modeListeners = new Set();
+    this._visibilityListeners = new Set();
+    this._viewListeners = new Set();
+
+    this._initListeners();
+    this.applyToDOM();
+  }
+
+  _loadInitialMode() {
+    try {
+      const saved = window.localStorage ? window.localStorage.getItem(PERF_STORAGE_KEY) : null;
+      if (saved === 'high' || saved === 'fluid') return saved;
+    } catch (_) {}
+
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        return 'fluid';
+      }
+    } catch (_) {}
+
+    return 'high';
+  }
+
+  _initListeners() {
+    if (typeof document === 'undefined' || !document.addEventListener) return;
+    document.addEventListener('visibilitychange', () => {
+      this.isHidden = Boolean(document.hidden);
+      if (document.documentElement) {
+        document.documentElement.dataset.tabHidden = this.isHidden ? 'true' : 'false';
+      }
+      this._visibilityListeners.forEach((cb) => {
+        try { cb(this.isHidden); } catch (_) {}
+      });
+    });
+  }
+
+  applyToDOM() {
+    if (typeof document === 'undefined') return;
+    if (document.documentElement) {
+      document.documentElement.dataset.quality = this.mode;
+      document.documentElement.dataset.activeView = this.activeView;
+    }
+    if (document.body) {
+      document.body.dataset.perfMode = this.mode;
+      document.body.dataset.quality = this.mode;
+      document.body.dataset.activeView = this.activeView;
+    }
+  }
+
+  getMode() {
+    return this.mode;
+  }
+
+  isFluid() {
+    return this.mode === 'fluid';
+  }
+
+  isHigh() {
+    return this.mode === 'high';
+  }
+
+  isDocumentHidden() {
+    return this.isHidden;
+  }
+
+  setMode(newMode) {
+    const normalized = newMode === 'fluid' ? 'fluid' : 'high';
+    if (this.mode === normalized) {
+      this.applyToDOM();
+      return this.mode;
+    }
+
+    this.mode = normalized;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(PERF_STORAGE_KEY, this.mode);
+      }
+    } catch (_) {}
+
+    this.applyToDOM();
+    this._modeListeners.forEach((cb) => {
+      try { cb(this.mode); } catch (_) {}
+    });
+    return this.mode;
+  }
+
+  toggleMode() {
+    return this.setMode(this.mode === 'high' ? 'fluid' : 'high');
+  }
+
+  setActiveView(viewKey) {
+    if (!viewKey) return;
+    this.activeView = viewKey;
+    this.applyToDOM();
+    this._viewListeners.forEach((cb) => {
+      try { cb(viewKey, this.mode); } catch (_) {}
+    });
+  }
+
+  isInArcadeGame() {
+    return this.activeView === 'arcade-host';
+  }
+
+  isInMinigame() {
+    return this.activeView === 'arcade-host' || this.activeView.startsWith('minigame');
+  }
+
+  getCanvasDpr() {
+    const raw = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    if (this.mode === 'fluid') return 1;
+    return Math.min(raw, 1.5);
+  }
+
+  getParticleScale() {
+    return this.mode === 'fluid' ? 0.5 : 1.0;
+  }
+
+  getChatBatchIntervalMs() {
+    return this.mode === 'fluid' ? 95 : 0; // 0 = coalesce via rAF (16ms)
+  }
+
+  getSnowProfile() {
+    if (this.mode === 'fluid') {
+      // In Fluid mode: light snow in Lobby, 0 CPU/GPU inside Canvas minigames
+      if (this.isInArcadeGame()) {
+        return { paused: true, count: 0, fpsCap: 0 };
+      }
+      return { paused: false, count: 38, fpsCap: 30 };
+    }
+
+    // In High mode: rich smooth sprites in Lobby, gentle background snow in Canvas minigames
+    if (this.isInArcadeGame()) {
+      return { paused: false, count: 36, fpsCap: 30 };
+    }
+    return { paused: false, count: 96, fpsCap: 60 };
+  }
+
+  onModeChange(cb) {
+    this._modeListeners.add(cb);
+    return () => this._modeListeners.delete(cb);
+  }
+
+  onVisibilityChange(cb) {
+    this._visibilityListeners.add(cb);
+    return () => this._visibilityListeners.delete(cb);
+  }
+
+  onViewContextChange(cb) {
+    this._viewListeners.add(cb);
+    return () => this._viewListeners.delete(cb);
+  }
+}
+
+const perfManager = new PerformanceManager();
+
+
+// ==========================================
 // MODULE: js/modules/snow.js
 // ==========================================
 /**
- * Ari-Navidad Snow Particles System
- * Interactive multi-layered canvas snowfall with wind drift and twinkling snowflakes.
+ * Ari-Navidad High-Performance Snow & Chat Sparkle Canvas System
+ * ---------------------------------------------------------------------------
+ * 60 FPS GPU-friendly snowfall with:
+ * - Pre-rendered offscreen radial-gradient sprite atlas (ZERO shadowBlur/frame).
+ * - Delta-time normalized physics (consistent speed on 60Hz/120Hz/144Hz).
+ * - Zero per-frame allocations (in-place flake recycling & fixed spark pool).
+ * - Automatic pause on document.hidden and adaptive throttling in Fluid mode
+ *   or when playing Canvas minigames.
+ * - Lightweight spawnChatSpark() festive feedback for incoming Twitch words.
  */
+
+
 
 class SnowSystem {
   constructor(canvasId = 'snow-canvas') {
     this.canvas = document.getElementById(canvasId);
     if (!this.canvas) return;
     this.ctx = this.canvas.getContext('2d');
+
     this.flakes = [];
-    this.flakeCount = 140;
+    this.sparks = [];
+    this.maxFlakes = 100;
+    this.activeFlakeCount = 96;
+    this.maxSparks = 28;
+    this.fpsCap = 60;
+    this.minFrameMs = 0;
+    this.isPaused = false;
+
     this.animationFrameId = null;
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.wind = 0.3;
+    this.lastTimestamp = 0;
+    this.lastRenderTime = 0;
+    this.resizeTimer = null;
+
+    this.width = window.innerWidth || 1280;
+    this.height = window.innerHeight || 800;
+    this.wind = 18;
     this.windAngle = 0;
+
+    this.sprites = {};
+    this._unsubs = [];
+    this._boundAnimate = (ts) => this.animate(ts);
+    this._boundResize = () => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => this.resize(), 120);
+    };
 
     this.init();
   }
 
   init() {
+    this._buildSprites();
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this._boundResize, { passive: true });
 
-    // Create initial flakes distributed randomly across screen
+    // Pre-allocate full flake pool once (zero runtime GC churn)
     this.flakes = [];
-    for (let i = 0; i < this.flakeCount; i++) {
-      this.flakes.push(this.createFlake(true));
+    for (let i = 0; i < this.maxFlakes; i++) {
+      this.flakes.push(this._resetFlake({}, true));
     }
 
-    this.animate();
+    // Subscribe to central PerformanceManager (quality mode, tab visibility, active view)
+    this._unsubs.push(
+      perfManager.onModeChange(() => this.applyPerformanceProfile()),
+      perfManager.onViewContextChange(() => this.applyPerformanceProfile()),
+      perfManager.onVisibilityChange((hidden) => {
+        if (hidden) {
+          this.stopLoop();
+        } else {
+          this.applyPerformanceProfile();
+        }
+      })
+    );
+
+    this.applyPerformanceProfile();
+  }
+
+  _buildSprites() {
+    const makeSnowSprite = (coreColor, midColor, glowColor) => {
+      const size = 32;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      if (!g) return c;
+      const half = size / 2;
+      const grad = g.createRadialGradient(half, half, 0, half, half, half);
+      grad.addColorStop(0, coreColor);
+      grad.addColorStop(0.32, midColor);
+      grad.addColorStop(0.68, glowColor);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, size, size);
+      return c;
+    };
+
+    const makeSparkSprite = (coreColor, haloColor) => {
+      const size = 24;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      if (!g) return c;
+      const half = size / 2;
+      const grad = g.createRadialGradient(half, half, 0, half, half, half);
+      grad.addColorStop(0, coreColor);
+      grad.addColorStop(0.45, haloColor);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, size, size);
+
+      // Crisp 4-point star center
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.moveTo(half, 3);
+      g.lineTo(half + 2.2, half - 2.2);
+      g.lineTo(size - 3, half);
+      g.lineTo(half + 2.2, half + 2.2);
+      g.lineTo(half, size - 3);
+      g.lineTo(half - 2.2, half + 2.2);
+      g.lineTo(3, half);
+      g.lineTo(half - 2.2, half - 2.2);
+      g.closePath();
+      g.fill();
+      return c;
+    };
+
+    this.sprites = {
+      white: makeSnowSprite('rgba(255,255,255,1)', 'rgba(255,255,255,0.75)', 'rgba(215,240,255,0.25)'),
+      cyan: makeSnowSprite('rgba(235,254,255,1)', 'rgba(130,245,255,0.68)', 'rgba(0,240,255,0.22)'),
+      pink: makeSnowSprite('rgba(255,242,250,1)', 'rgba(255,120,195,0.6)', 'rgba(255,0,127,0.18)'),
+      sparkCyan: makeSparkSprite('#ffffff', 'rgba(0,240,255,0.65)'),
+      sparkGold: makeSparkSprite('#fffbe0', 'rgba(255,230,0,0.7)'),
+      sparkPink: makeSparkSprite('#ffe6f5', 'rgba(255,0,127,0.65)')
+    };
+  }
+
+  applyPerformanceProfile() {
+    const profile = perfManager.getSnowProfile();
+    this.activeFlakeCount = Math.min(this.maxFlakes, profile.count);
+    this.fpsCap = profile.fpsCap;
+    this.minFrameMs = profile.fpsCap > 0 && profile.fpsCap < 58 ? (1000 / profile.fpsCap) : 0;
+    this.maxSparks = perfManager.isFluid() ? 10 : 28;
+    this.enableSparkle = perfManager.isHigh();
+
+    if (profile.paused || perfManager.isDocumentHidden()) {
+      this.pause();
+    } else {
+      this.resume();
+    }
+  }
+
+  setQuality(mode) {
+    perfManager.setMode(mode);
+  }
+
+  pause() {
+    this.isPaused = true;
+    this.stopLoop();
+    if (this.ctx) {
+      this.ctx.clearRect(0, 0, this.width, this.height);
+    }
+  }
+
+  resume() {
+    if (perfManager.isDocumentHidden()) return;
+    this.isPaused = false;
+    if (!this.animationFrameId) {
+      this.lastTimestamp = performance.now();
+      this.lastRenderTime = 0;
+      this.animationFrameId = requestAnimationFrame(this._boundAnimate);
+    }
+  }
+
+  stopLoop() {
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
   }
 
   resize() {
@@ -51,74 +377,141 @@ class SnowSystem {
     }
   }
 
-  createFlake(randomY = false) {
-    const depth = Math.random(); // 0 is far/micro, 1 is close/large fluffy flake
-    const isCyanTinted = Math.random() > 0.65;
-    return {
-      x: Math.random() * this.width,
-      y: randomY ? Math.random() * this.height : -15,
-      radius: 1.2 + depth * 3.6,
-      speedY: 0.7 + depth * 2.2,
-      speedX: (Math.random() - 0.5) * 0.9,
-      opacity: 0.35 + depth * 0.6,
-      isCyanTinted,
-      sway: Math.random() * Math.PI * 2,
-      swaySpeed: 0.015 + Math.random() * 0.03,
-      sparkle: Math.random() > 0.7,
-      sparklePhase: Math.random() * Math.PI * 2
-    };
+  _resetFlake(flake, randomY = false) {
+    const depth = Math.random();
+    const roll = Math.random();
+    const spriteKey = roll > 0.64 ? 'cyan' : (roll < 0.08 ? 'pink' : 'white');
+    const radius = 1.4 + depth * 3.8;
+
+    flake.x = Math.random() * this.width;
+    flake.y = randomY ? Math.random() * this.height : -18;
+    flake.size = radius * 4.2;
+    flake.half = flake.size * 0.5;
+    flake.speedY = 38 + depth * 112; // px/sec
+    flake.speedX = (Math.random() - 0.5) * 44; // px/sec
+    flake.opacity = 0.38 + depth * 0.58;
+    flake.spriteKey = spriteKey;
+    flake.sway = Math.random() * Math.PI * 2;
+    flake.swaySpeed = 1.0 + Math.random() * 1.8; // rad/sec
+    flake.swayAmp = 14 + depth * 22; // px/sec
+    flake.sparkle = depth > 0.55 && Math.random() > 0.55;
+    flake.sparklePhase = Math.random() * Math.PI * 2;
+    return flake;
   }
 
-  animate() {
-    if (!this.ctx) return;
-    this.ctx.clearRect(0, 0, this.width, this.height);
+  /**
+   * Emits lightweight festive sparks on the overlay canvas when Twitch chat words arrive.
+   */
+  spawnChatSpark({ accent = 'cyan', count = 2, origin = null } = {}) {
+    if (this.isPaused || perfManager.isDocumentHidden()) return;
+    const scaledCount = perfManager.isFluid() ? Math.min(2, count) : count;
+    const spriteKey = accent === 'gold'
+      ? 'sparkGold'
+      : (accent === 'pink' ? 'sparkPink' : 'sparkCyan');
 
-    // Subtle wind oscillation
-    this.windAngle += 0.006;
-    this.wind = Math.sin(this.windAngle) * 0.7 + 0.25;
+    const baseX = origin && typeof origin.x === 'number' ? origin.x : this.width * 0.5;
+    const baseY = origin && typeof origin.y === 'number' ? origin.y : 48;
 
-    for (let i = 0; i < this.flakes.length; i++) {
+    for (let i = 0; i < scaledCount; i++) {
+      if (this.sparks.length >= this.maxSparks) {
+        this.sparks.shift();
+      }
+      const angle = Math.PI * 0.15 + Math.random() * Math.PI * 0.7;
+      const speed = 42 + Math.random() * 88;
+      this.sparks.push({
+        x: baseX + (Math.random() - 0.5) * 34,
+        y: baseY + (Math.random() - 0.5) * 10,
+        vx: Math.cos(angle) * speed * (Math.random() < 0.5 ? -1 : 1),
+        vy: Math.sin(angle) * speed * 0.85,
+        size: 12 + Math.random() * 10,
+        spriteKey,
+        life: 0.48 + Math.random() * 0.22,
+        maxLife: 0.7
+      });
+    }
+  }
+
+  animate(timestamp) {
+    if (this.isPaused || perfManager.isDocumentHidden()) {
+      this.animationFrameId = null;
+      return;
+    }
+
+    this.animationFrameId = requestAnimationFrame(this._boundAnimate);
+
+    // Optional FPS cap for Fluid mode / Arcade background (30 FPS)
+    if (this.minFrameMs > 0 && this.lastRenderTime > 0 && (timestamp - this.lastRenderTime) < this.minFrameMs) {
+      return;
+    }
+
+    const dt = Math.min(0.05, Math.max(0.001, (timestamp - (this.lastTimestamp || timestamp)) / 1000));
+    this.lastTimestamp = timestamp;
+    this.lastRenderTime = timestamp;
+
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    // Smooth wind oscillation (rad/sec)
+    this.windAngle += 0.38 * dt;
+    this.wind = Math.sin(this.windAngle) * 34 + 12;
+
+    const count = this.activeFlakeCount;
+    for (let i = 0; i < count; i++) {
       const flake = this.flakes[i];
-      flake.sway += flake.swaySpeed;
-      flake.y += flake.speedY;
-      flake.x += flake.speedX + this.wind + Math.sin(flake.sway) * 0.7;
+      flake.sway += flake.swaySpeed * dt;
+      flake.y += flake.speedY * dt;
+      flake.x += (flake.speedX + this.wind + Math.sin(flake.sway) * flake.swayAmp) * dt;
 
-      // Sparkle pulse
       let alpha = flake.opacity;
-      if (flake.sparkle) {
-        flake.sparklePhase += 0.06;
-        alpha = Math.max(0.15, flake.opacity * (0.6 + 0.4 * Math.sin(flake.sparklePhase)));
+      if (this.enableSparkle && flake.sparkle) {
+        flake.sparklePhase += 3.6 * dt;
+        alpha = flake.opacity * (0.62 + 0.38 * Math.sin(flake.sparklePhase));
       }
 
-      // Draw snowflake
-      this.ctx.beginPath();
-      this.ctx.arc(flake.x, flake.y, flake.radius, 0, Math.PI * 2);
+      const sprite = this.sprites[flake.spriteKey] || this.sprites.white;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, flake.x - flake.half, flake.y - flake.half, flake.size, flake.size);
 
-      if (flake.isCyanTinted) {
-        this.ctx.fillStyle = `rgba(210, 248, 255, ${alpha})`;
-        this.ctx.shadowBlur = flake.radius > 2.8 ? 8 : 3;
-        this.ctx.shadowColor = 'rgba(0, 240, 255, 0.6)';
-      } else {
-        this.ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-        this.ctx.shadowBlur = flake.radius > 2.8 ? 7 : 2;
-        this.ctx.shadowColor = 'rgba(255, 255, 255, 0.7)';
-      }
-
-      this.ctx.fill();
-
-      // Recycle flakes when out of bounds
-      if (flake.y > this.height + 15 || flake.x < -25 || flake.x > this.width + 25) {
-        Object.assign(flake, this.createFlake(false));
+      if (flake.y > this.height + 20 || flake.x < -28 || flake.x > this.width + 28) {
+        this._resetFlake(flake, false);
+        if (flake.x < -25) flake.x = this.width + 12;
+        else if (flake.x > this.width + 25) flake.x = -12;
       }
     }
 
-    this.animationFrameId = requestAnimationFrame(() => this.animate());
+    // Draw lightweight chat activity sparks (if any)
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.sparks.splice(i, 1);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 90 * dt;
+      const ratio = s.life / s.maxLife;
+      const sprite = this.sprites[s.spriteKey] || this.sprites.sparkCyan;
+      const drawSize = s.size * (0.65 + ratio * 0.45);
+      const half = drawSize * 0.5;
+      ctx.globalAlpha = Math.max(0, ratio * ratio);
+      ctx.drawImage(sprite, s.x - half, s.y - half, drawSize, drawSize);
+    }
+
+    ctx.globalAlpha = 1;
   }
 
   destroy() {
-    if (this.animationFrameId) {
-      cancelAnimationFrame(this.animationFrameId);
-    }
+    this.stopLoop();
+    clearTimeout(this.resizeTimer);
+    window.removeEventListener('resize', this._boundResize);
+    this._unsubs.forEach((unsub) => {
+      try { unsub(); } catch (_) {}
+    });
+    this._unsubs = [];
+    this.sparks = [];
   }
 }
 
@@ -127,9 +520,17 @@ class SnowSystem {
 // MODULE: js/modules/confetti.js
 // ==========================================
 /**
- * Ari-Navidad Confetti Celebration FX
- * High-performance particle celebration for Victory Royale and Roulette Drops.
+ * Ari-Navidad Confetti Celebration FX (60 FPS Optimized)
+ * ---------------------------------------------------------------------------
+ * High-performance particle celebration for Victory Royale and Roulette Drops:
+ * - Zero ctx.save()/restore() per particle (direct setTransform matrix).
+ * - Delta-time normalized physics + automatic pause on document.hidden.
+ * - Adapts particle budget automatically to Alta / Fluida quality mode.
  */
+
+
+
+const CONFETTI_MAX_PARTICLES = 220;
 
 class ConfettiCannon {
   constructor(canvasId = 'confetti-canvas') {
@@ -138,21 +539,42 @@ class ConfettiCannon {
     this.ctx = this.canvas.getContext('2d');
     this.particles = [];
     this.animationId = null;
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    this.lastTimestamp = 0;
+    this.resizeTimer = null;
+    this.width = window.innerWidth || 1280;
+    this.height = window.innerHeight || 800;
+
+    this._boundAnimate = (ts) => this.animate(ts);
+    this._boundResize = () => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => this.resize(), 120);
+    };
 
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this._boundResize, { passive: true });
+    perfManager.onVisibilityChange((hidden) => {
+      if (hidden && this.animationId) {
+        cancelAnimationFrame(this.animationId);
+        this.animationId = null;
+      } else if (!hidden && this.particles.length > 0 && !this.animationId) {
+        this.lastTimestamp = performance.now();
+        this.animationId = requestAnimationFrame(this._boundAnimate);
+      }
+    });
   }
 
   resize() {
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.canvas.width = this.width;
-    this.canvas.height = this.height;
+    this.width = window.innerWidth || 1280;
+    this.height = window.innerHeight || 800;
+    if (this.canvas) {
+      this.canvas.width = this.width;
+      this.canvas.height = this.height;
+    }
   }
 
   blast(count = 120) {
+    if (!this.canvas || !this.ctx) return;
+
     const colors = [
       '#ff007f', // GTA Pink
       '#00f0ff', // GTA Cyan
@@ -163,86 +585,103 @@ class ConfettiCannon {
       '#ffffff'  // Pure White
     ];
 
-    const originX = this.width / 2;
+    const isFluid = perfManager.isFluid();
+    const scaledCount = Math.max(24, Math.round(count * perfManager.getParticleScale()));
+    const originX = this.width * 0.5;
     const originY = this.height * 0.45;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < scaledCount; i++) {
+      if (this.particles.length >= CONFETTI_MAX_PARTICLES) {
+        this.particles.shift();
+      }
       const angle = Math.random() * Math.PI * 2;
-      const velocity = 8 + Math.random() * 18;
+      const velocity = 360 + Math.random() * 820; // px/sec
       this.particles.push({
         x: originX,
         y: originY,
         vx: Math.cos(angle) * velocity,
-        vy: Math.sin(angle) * velocity - 6,
-        size: 6 + Math.random() * 10,
+        vy: Math.sin(angle) * velocity - 260,
+        size: 6 + Math.random() * 9,
         color: colors[Math.floor(Math.random() * colors.length)],
-        rotation: Math.random() * 360,
-        rotSpeed: (Math.random() - 0.5) * 14,
-        gravity: 0.35,
-        drag: 0.96,
+        rotation: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 12, // rad/sec
+        gravity: 980, // px/sec^2
+        dragPerSec: 0.14,
         life: 1.0,
-        decay: 0.008 + Math.random() * 0.012,
-        isStar: Math.random() > 0.7
+        decay: 0.45 + Math.random() * 0.65, // per sec
+        isDiamond: !isFluid && Math.random() > 0.72
       });
     }
 
-    if (!this.animationId) {
-      this.animate();
+    if (!this.animationId && !perfManager.isDocumentHidden()) {
+      this.lastTimestamp = performance.now();
+      this.animationId = requestAnimationFrame(this._boundAnimate);
     }
   }
 
-  animate() {
-    this.ctx.clearRect(0, 0, this.width, this.height);
+  animate(timestamp) {
+    if (perfManager.isDocumentHidden()) {
+      this.animationId = null;
+      return;
+    }
+
+    const dt = Math.min(0.05, Math.max(0.001, (timestamp - (this.lastTimestamp || timestamp)) / 1000));
+    this.lastTimestamp = timestamp;
+
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    const dragFactor = Math.pow(this.particles[0]?.dragPerSec || 0.14, dt);
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
-      p.vx *= p.drag;
-      p.vy *= p.drag;
-      p.vy += p.gravity;
-      p.x += p.vx;
-      p.y += p.vy;
-      p.rotation += p.rotSpeed;
-      p.life -= p.decay;
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rotation += p.rotSpeed * dt;
+      p.life -= p.decay * dt;
 
-      if (p.life <= 0 || p.y > this.height) {
+      if (p.life <= 0 || p.y > this.height + 20) {
         this.particles.splice(i, 1);
         continue;
       }
 
-      this.ctx.save();
-      this.ctx.translate(p.x, p.y);
-      this.ctx.rotate((p.rotation * Math.PI) / 180);
-      this.ctx.globalAlpha = Math.max(0, p.life);
-      this.ctx.fillStyle = p.color;
+      const cos = Math.cos(p.rotation);
+      const sin = Math.sin(p.rotation);
+      ctx.setTransform(cos, sin, -sin, cos, p.x, p.y);
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
 
-      if (p.isStar) {
-        // Draw 4-point sparkle star
-        const s = p.size;
-        this.ctx.beginPath();
-        this.ctx.moveTo(0, -s);
-        this.ctx.quadraticCurveTo(0, 0, s, 0);
-        this.ctx.quadraticCurveTo(0, 0, 0, s);
-        this.ctx.quadraticCurveTo(0, 0, -s, 0);
-        this.ctx.quadraticCurveTo(0, 0, 0, -s);
-        this.ctx.fill();
+      const s = p.size;
+      if (p.isDiamond) {
+        ctx.beginPath();
+        ctx.moveTo(0, -s);
+        ctx.lineTo(s * 0.55, 0);
+        ctx.lineTo(0, s);
+        ctx.lineTo(-s * 0.55, 0);
+        ctx.closePath();
+        ctx.fill();
       } else {
-        // Draw confetti rectangle ribbon
-        this.ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
+        ctx.fillRect(-s * 0.5, -s * 0.3, s, s * 0.6);
       }
-
-      this.ctx.restore();
     }
 
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+
     if (this.particles.length > 0) {
-      this.animationId = requestAnimationFrame(() => this.animate());
+      this.animationId = requestAnimationFrame(this._boundAnimate);
     } else {
-      this.ctx.clearRect(0, 0, this.width, this.height);
       this.animationId = null;
+      ctx.clearRect(0, 0, this.width, this.height);
     }
   }
 }
 
-const confetti = new ConfettiCannon();
+const confetti = new ConfettiCannon('confetti-canvas');
 
 
 // ==========================================
@@ -654,10 +1093,16 @@ const audio = new SoundEngine();
 // MODULE: js/modules/router.js
 // ==========================================
 /**
- * Ari-Navidad SPA Router Module
- * Controls smooth zero-scroll screen transitions with deterministic before-leave
- * teardown hooks so minigames never leak rAF loops, timers, or listeners.
+ * Ari-Navidad SPA Router Module (GPU-Composited Transitions & Zero-Leak Teardown)
+ * ---------------------------------------------------------------------------
+ * - Runs deterministic beforeViewChange teardown hooks at t = 0ms BEFORE
+ *   transitioning so outgoing minigames release rAFs/timers/audio immediately.
+ * - Syncs perfManager.setActiveView(viewKey) so CSS/Snow pause or throttle
+ *   automatically when entering/exiting Canvas games.
+ * - Overlays leaving & entering views cleanly using GPU transform/opacity
+ *   classes (160-200ms) with monotonic token anti-race protection.
  */
+
 
 
 
@@ -668,6 +1113,8 @@ class ViewRouter {
     this.beforeViewChangeListeners = [];
     this.viewChangeListeners = [];
     this.views = {};
+    this._navToken = 0;
+    this._cleanupTimers = new Set();
   }
 
   init() {
@@ -701,7 +1148,6 @@ class ViewRouter {
       };
     }
 
-    // Bind all ".btn-back-lobby" elements
     document.querySelectorAll('.btn-back-lobby').forEach((btn) => {
       btn.onclick = (e) => {
         e.preventDefault();
@@ -709,6 +1155,8 @@ class ViewRouter {
         this.navigateTo('lobby');
       };
     });
+
+    perfManager.setActiveView(this.currentViewKey);
   }
 
   onBeforeViewChange(callback) {
@@ -717,6 +1165,20 @@ class ViewRouter {
 
   onViewChange(callback) {
     this.viewChangeListeners.push(callback);
+  }
+
+  _clearPendingTransitionClasses() {
+    this._cleanupTimers.forEach((id) => clearTimeout(id));
+    this._cleanupTimers.clear();
+    document.querySelectorAll('.spa-view').forEach((v) => {
+      v.classList.remove('view-leaving', 'view-entering', 'dir-enter-game', 'dir-exit-game');
+      // Ensure no stale inline styles override CSS class visibility
+      if (v.style) {
+        v.style.display = '';
+        v.style.opacity = '';
+        v.style.zIndex = '';
+      }
+    });
   }
 
   navigateTo(viewKey) {
@@ -731,8 +1193,10 @@ class ViewRouter {
     }
 
     const previousViewKey = this.currentViewKey;
+    const previousView = this.views[previousViewKey] || document.getElementById(this.currentViewId);
+    const isSameView = previousView === targetView && targetView.classList.contains('active-view');
 
-    // 1. Run deterministic teardown hooks BEFORE switching views
+    // 1. Run deterministic teardown hooks IMMEDIATELY at t = 0ms
     this.beforeViewChangeListeners.forEach((fn) => {
       try {
         fn(previousViewKey, viewKey);
@@ -741,23 +1205,57 @@ class ViewRouter {
       }
     });
 
-    // 2. Hide all views cleanly
+    // 2. Sync Performance Manager & body[data-active-view]
+    perfManager.setActiveView(viewKey);
+
+    if (isSameView) {
+      targetView.scrollTop = 0;
+      this.viewChangeListeners.forEach((fn) => {
+        try { fn(viewKey, previousViewKey); } catch (_) {}
+      });
+      return true;
+    }
+
+    const token = ++this._navToken;
+    this._clearPendingTransitionClasses();
+
+    const dirClass = viewKey === 'lobby' ? 'dir-exit-game' : 'dir-enter-game';
+    const enterMs = perfManager.isFluid() ? 165 : 210;
+    const exitMs = perfManager.isFluid() ? 150 : 175;
+
+    // 3. Deactivate all other views; animate leaving view cleanly in background layer
     document.querySelectorAll('.spa-view').forEach((v) => {
-      v.classList.remove('active-view');
-      v.style.display = 'none';
-      v.style.opacity = '0';
+      if (v !== targetView) {
+        v.classList.remove('active-view');
+      }
     });
 
-    // 3. Activate target view with smooth fade
-    targetView.classList.add('active-view');
-    targetView.style.display = 'flex';
-    targetView.style.opacity = '1';
-    targetView.style.zIndex = '10';
+    if (previousView && previousView !== targetView) {
+      previousView.classList.add('view-leaving', dirClass);
+      const leaveTimer = setTimeout(() => {
+        this._cleanupTimers.delete(leaveTimer);
+        if (this._navToken === token) {
+          previousView.classList.remove('view-leaving', dirClass);
+        }
+      }, exitMs + 30);
+      this._cleanupTimers.add(leaveTimer);
+    }
+
+    // 4. Activate target view with GPU entrance animation
+    targetView.classList.add('active-view', 'view-entering', dirClass);
     this.currentViewId = targetView.id;
     this.currentViewKey = viewKey;
     targetView.scrollTop = 0;
 
-    // 4. Notify post-transition listeners
+    const enterTimer = setTimeout(() => {
+      this._cleanupTimers.delete(enterTimer);
+      if (this._navToken === token) {
+        targetView.classList.remove('view-entering', dirClass);
+      }
+    }, enterMs + 35);
+    this._cleanupTimers.add(enterTimer);
+
+    // 5. Notify post-transition listeners
     this.viewChangeListeners.forEach((fn) => {
       try {
         fn(viewKey, previousViewKey);
@@ -789,6 +1287,7 @@ const router = new ViewRouter();
  *   so all 25 minigames and the reusable LiveChatPanel consume live chat cleanly.
  * - Preserves 100% backward compatibility with Minigames 1-5.
  */
+
 
 
 
@@ -1338,28 +1837,30 @@ class TwitchChatBridge {
       }
     });
 
-    // Emit individual normalized word events (frequency-enriched)
-    for (const word of payload.words) {
-      const wordEvent = {
-        word,
-        isKeyword: payload.keywords.includes(word),
-        count: this.wordCounts.get(word) || 1,
-        displayName: payload.displayName,
-        userKey: payload.userKey,
-        userColor: payload.userColor,
-        timestamp: payload.timestamp,
-        messageId: payload.id,
-        source: payload.source,
-        payload
-      };
+    // Emit individual normalized word events only when subscribers exist
+    if (this._wordListeners.size > 0) {
+      for (const word of payload.words) {
+        const wordEvent = {
+          word,
+          isKeyword: payload.keywords.includes(word),
+          count: this.wordCounts.get(word) || 1,
+          displayName: payload.displayName,
+          userKey: payload.userKey,
+          userColor: payload.userColor,
+          timestamp: payload.timestamp,
+          messageId: payload.id,
+          source: payload.source,
+          payload
+        };
 
-      this._wordListeners.forEach((cb) => {
-        try {
-          cb(wordEvent);
-        } catch (err) {
-          console.warn('Twitch onWord listener error:', err);
-        }
-      });
+        this._wordListeners.forEach((cb) => {
+          try {
+            cb(wordEvent);
+          } catch (err) {
+            console.warn('Twitch onWord listener error:', err);
+          }
+        });
+      }
     }
 
     return payload;
@@ -1392,6 +1893,14 @@ class TwitchChatBridge {
 
     if (this.recentWords.length > this.config.maxRecentWords) {
       this.recentWords.splice(0, this.recentWords.length - this.config.maxRecentWords);
+    }
+
+    // Bound lastWordByUser map to avoid unbounded growth in long streams
+    if (this.lastWordByUser.has(payload.userKey)) {
+      this.lastWordByUser.delete(payload.userKey);
+    } else if (this.lastWordByUser.size >= 600) {
+      const oldestKey = this.lastWordByUser.keys().next().value;
+      if (oldestKey !== undefined) this.lastWordByUser.delete(oldestKey);
     }
 
     this.lastWordByUser.set(payload.userKey, {
@@ -1475,16 +1984,22 @@ class TwitchChatBridge {
       record.gameAccent = accent;
     }
 
-    // Also update any legacy message node matching this ID
-    document.querySelectorAll(`.twitch-msg-item[data-msg-id="${messageId}"]`).forEach((el) => {
-      el.classList.add('msg-game-hit', `hit-${accent}`);
-      if (tag && !el.querySelector('.twitch-msg-game-tag')) {
-        const badge = document.createElement('span');
-        badge.className = `twitch-msg-game-tag tag-${accent}`;
-        badge.textContent = tag;
-        el.appendChild(badge);
+    // Only touch legacy DOM if a legacy minigame 1-5 view is active
+    const activeView = perfManager.activeView;
+    if (activeView && activeView.startsWith('minigame')) {
+      const idx = activeView.replace('minigame', '');
+      const feed = document.getElementById(`m${idx}-twitch-chat-feed`);
+      const el = feed ? feed.querySelector(`.twitch-msg-item[data-msg-id="${messageId}"]`) : null;
+      if (el) {
+        el.classList.add('msg-game-hit', `hit-${accent}`);
+        if (tag && !el.querySelector('.twitch-msg-game-tag')) {
+          const badge = document.createElement('span');
+          badge.className = `twitch-msg-game-tag tag-${accent}`;
+          badge.textContent = tag;
+          el.appendChild(badge);
+        }
       }
-    });
+    }
 
     this._highlightListeners.forEach((cb) => {
       try {
@@ -1560,40 +2075,73 @@ class TwitchChatBridge {
       this.messagesHistory.shift();
     }
 
-    const safeName = this.escapeHtml(displayName);
-    const formattedContent = isSystem
-      ? this.escapeHtml(text)
-      : this.formatHighlightedText(text, matchedWords);
-
-    // Update legacy containers inside Minigames 1-5 (skipping LiveChatPanel-managed feeds)
-    const containers = document.querySelectorAll('.twitch-live-messages-container:not([data-managed-panel="true"])');
-    containers.forEach((c) => {
-      const el = document.createElement('div');
-      const hasGameHit = matchedWords && matchedWords.length > 0;
-      el.className = `twitch-msg-item ${isCorrect ? 'msg-correct' : ''} ${isSystem ? 'msg-system' : ''} ${hasGameHit ? 'msg-game-hit' : ''}`;
-      el.dataset.msgId = msgId;
-
-      const sourceIcon = isCorrect ? '⭐' : (isSystem ? '🔔' : (source === 'simulation' ? '🤖' : '💬'));
-      el.innerHTML = `
-        <span class="twitch-msg-time">${timeStr}</span>
-        <span class="twitch-msg-badge">${sourceIcon}</span>
-        <span class="twitch-msg-author" style="color: ${this.escapeHtml(userColor)}">${safeName}:</span>
-        <span class="twitch-msg-content">${formattedContent}</span>
-        ${isCorrect && speed !== null ? `<span class="twitch-msg-speed">⚡ ${speed}s (+1 pto)</span>` : ''}
-        ${gameTag ? `<span class="twitch-msg-game-tag tag-${gameAccent}">${this.escapeHtml(gameTag)}</span>` : ''}
-      `;
-      c.appendChild(el);
-      c.scrollTop = c.scrollHeight;
-      while (c.children.length > 60) {
-        c.removeChild(c.firstChild);
-      }
-    });
-
-    document.querySelectorAll('.twitch-msg-counter').forEach((b) => {
-      b.textContent = `${this.messageCount} msgs`;
-    });
+    // Only enqueue DOM update for the CURRENTLY VISIBLE legacy minigame view (eliminates 5x hidden layout thrashing)
+    const activeView = perfManager.activeView;
+    if (activeView && activeView.startsWith('minigame')) {
+      this._enqueueLegacyDOMMessage(msgObj, activeView);
+    }
 
     return msgObj;
+  }
+
+  _enqueueLegacyDOMMessage(msgObj, viewKey) {
+    if (!this._legacyQueue) this._legacyQueue = [];
+    this._legacyQueue.push({ msgObj, viewKey });
+    if (this._legacyFlushScheduled) return;
+    this._legacyFlushScheduled = true;
+
+    const flush = () => {
+      this._legacyFlushScheduled = false;
+      const items = this._legacyQueue.splice(0);
+      if (items.length === 0) return;
+
+      const idx = perfManager.activeView.replace('minigame', '');
+      const container = document.getElementById(`m${idx}-twitch-chat-feed`);
+      const counter = document.getElementById(`m${idx}-msg-counter`);
+      if (!container) return;
+
+      const frag = document.createDocumentFragment();
+      for (const { msgObj: m } of items) {
+        const el = document.createElement('div');
+        const hasGameHit = m.matchedWords && m.matchedWords.length > 0;
+        el.className = `twitch-msg-item ${m.isCorrect ? 'msg-correct' : ''} ${m.isSystem ? 'msg-system' : ''} ${hasGameHit ? 'msg-game-hit' : ''}`;
+        el.dataset.msgId = m.id;
+
+        const safeName = this.escapeHtml(m.displayName);
+        const formattedContent = m.isSystem
+          ? this.escapeHtml(m.text)
+          : this.formatHighlightedText(m.text, m.matchedWords);
+        const sourceIcon = m.isCorrect ? '⭐' : (m.isSystem ? '🔔' : (m.source === 'simulation' ? '🤖' : '💬'));
+
+        el.innerHTML = `
+          <span class="twitch-msg-time">${m.timeStr}</span>
+          <span class="twitch-msg-badge">${sourceIcon}</span>
+          <span class="twitch-msg-author" style="color: ${this.escapeHtml(m.userColor)}">${safeName}:</span>
+          <span class="twitch-msg-content">${formattedContent}</span>
+          ${m.isCorrect && m.speed !== null ? `<span class="twitch-msg-speed">⚡ ${m.speed}s (+1 pto)</span>` : ''}
+          ${m.gameTag ? `<span class="twitch-msg-game-tag tag-${m.gameAccent}">${this.escapeHtml(m.gameTag)}</span>` : ''}
+        `;
+        frag.appendChild(el);
+      }
+
+      container.appendChild(frag);
+      const maxLegacy = perfManager.isFluid() ? 35 : 55;
+      while (container.children.length > maxLegacy) {
+        container.removeChild(container.firstChild);
+      }
+      container.scrollTop = container.scrollHeight;
+
+      if (counter) {
+        counter.textContent = `${this.messageCount} msgs`;
+      }
+    };
+
+    const batchMs = perfManager.getChatBatchIntervalMs();
+    if (batchMs > 0) {
+      setTimeout(flush, batchMs);
+    } else {
+      requestAnimationFrame(flush);
+    }
   }
 
   // =========================================================================
@@ -1803,8 +2351,11 @@ class TwitchChatBridge {
     }
 
     this.currentVoterBox.classList.remove('voter-box-show', 'voter-box-popin');
-    void this.currentVoterBox.offsetWidth;
-    this.currentVoterBox.classList.add('voter-box-show', 'voter-box-popin');
+    requestAnimationFrame(() => {
+      if (this.currentVoterBox) {
+        this.currentVoterBox.classList.add('voter-box-show', 'voter-box-popin');
+      }
+    });
 
     clearTimeout(this.voterBoxTimeout);
     this.voterBoxTimeout = setTimeout(() => {
@@ -1918,20 +2469,21 @@ const twitchChat = new TwitchChatBridge({ channel: 'imarixu' });
 // MODULE: js/modules/live-chat-panel.js
 // ==========================================
 /**
- * Ari-Navidad Reusable Live Chat UI Component (LiveChatPanel)
+ * Ari-Navidad Reusable Live Chat UI Component (LiveChatPanel - 60 FPS Optimized)
  * ---------------------------------------------------------------------------
  * Adaptive side/dock Twitch live chat panel mounted inside minigames without
  * ever covering the playable game canvas/stage.
  *
- * Features:
- * - Real-time message feed from #imarixu (plain text only; no ! or / commands).
- * - Live neon highlighting of words actively entering the game.
- * - Clickable active game keyword chips with live frequency badges.
- * - Real-time WebSocket connection status indicator + manual reconnect.
- * - Local test input + Auto-Simulation toggle & burst generator for offline
- *   or low-traffic testing.
- * - Deterministic .destroy() cleanup (zero leaked listeners/timers).
+ * Performance & Festive FX:
+ * - Batched DOM insertion via DocumentFragment (rAF coalesced in Alta mode,
+ *   95ms interval in Fluida mode) -> zero layout thrashing under chat bursts.
+ * - Zero forced synchronous reflows (uses twin A/B GPU keyframes + cooldowns).
+ * - Dedicated .lcp-neon-rim overlay (avoids .has-snow-cap::before/::after
+ *   collision) flashing cyan/gold/pink when chat words enter the game.
+ * - Cached keyword chip DOM map + deduplicated hit counters per messageId.
+ * - Deterministic .destroy() cleanup (zero leaked listeners/timers/rAFs).
  */
+
 
 
 
@@ -1945,7 +2497,7 @@ class LiveChatPanel {
       keywords: Array.isArray(options.keywords) ? options.keywords : [],
       simPhrases: Array.isArray(options.simPhrases) ? options.simPhrases : [],
       simIntervalMs: options.simIntervalMs || 1350,
-      maxVisibleMessages: options.maxVisibleMessages || 65,
+      maxVisibleMessages: options.maxVisibleMessages || 55,
       defaultUser: options.defaultUser || 'Tú (Streamer)',
       onCollapseChange: typeof options.onCollapseChange === 'function' ? options.onCollapseChange : null
     };
@@ -1953,12 +2505,27 @@ class LiveChatPanel {
     this._unsubs = [];
     this._domCleanups = [];
     this._keywordHits = new Map();
+    this._keywordChipNodes = new Map(); // normWord -> { chip, badge, toggle, lastPulse }
+    this._countedMsgWords = new Set();  // deduplicate messageId::word
     this._msgElements = new Map();
+
+    // Batched DOM queue
+    this._pendingMsgs = [];
+    this._flushRafId = null;
+    this._flushTimerId = null;
+
+    // Zero-reflow A/B pulse cooldowns
+    this._lastRimPulse = 0;
+    this._rimToggle = false;
+    this._lastCounterPulse = 0;
+    this._counterToggle = false;
+
     this._isDestroyed = false;
     this._isCollapsed = false;
     this._userScrolledUp = false;
 
     this.rootEl = null;
+    this.neonRimEl = null;
     this.feedEl = null;
     this.keywordsWrapEl = null;
     this.statusDotEl = null;
@@ -1977,7 +2544,6 @@ class LiveChatPanel {
     this._isDestroyed = false;
     this.container.innerHTML = '';
 
-    // Configure active watch words & simulation context on the central engine
     twitchChat.setActiveWatchWords(this.options.keywords);
     twitchChat.setSimulationContext({
       words: this.options.keywords,
@@ -1987,6 +2553,7 @@ class LiveChatPanel {
     this.rootEl = document.createElement('aside');
     this.rootEl.className = 'live-chat-panel has-snow-cap';
     this.rootEl.innerHTML = `
+      <div class="lcp-neon-rim" data-role="neon-rim" aria-hidden="true"></div>
       <div class="lcp-header">
         <div class="lcp-brand">
           <span class="lcp-twitch-icon">🟣</span>
@@ -2063,8 +2630,8 @@ class LiveChatPanel {
 
     this.container.appendChild(this.rootEl);
 
-    // Cache panel references
     const q = (role) => this.rootEl.querySelector(`[data-role="${role}"]`);
+    this.neonRimEl = q('neon-rim');
     this.feedEl = q('feed');
     this.keywordsWrapEl = q('keywords-list');
     this.keywordsSectionEl = q('keywords-section');
@@ -2090,10 +2657,6 @@ class LiveChatPanel {
     return this;
   }
 
-  /**
-   * Dynamically updates the watched keywords & hint while a minigame progresses
-   * (e.g. changing round targets or directional words).
-   */
   setGameContext({ chatHint, keywords, simPhrases } = {}) {
     if (this._isDestroyed) return;
     if (typeof chatHint === 'string') {
@@ -2104,6 +2667,7 @@ class LiveChatPanel {
     if (Array.isArray(keywords)) {
       this.options.keywords = keywords;
       this._keywordHits.clear();
+      this._countedMsgWords.clear();
       twitchChat.setActiveWatchWords(keywords);
       this._renderKeywords();
     }
@@ -2118,6 +2682,7 @@ class LiveChatPanel {
 
   _renderKeywords() {
     if (!this.keywordsWrapEl || !this.keywordsSectionEl) return;
+    this._keywordChipNodes.clear();
     const list = this.options.keywords;
     if (!list || list.length === 0) {
       this.keywordsSectionEl.style.display = 'none';
@@ -2127,6 +2692,7 @@ class LiveChatPanel {
     this.keywordsSectionEl.style.display = 'flex';
     this.keywordsWrapEl.innerHTML = '';
 
+    const frag = document.createDocumentFragment();
     list.slice(0, 12).forEach((word) => {
       const norm = twitchChat.normalizePhrase(word);
       const count = this._keywordHits.get(norm) || 0;
@@ -2137,8 +2703,11 @@ class LiveChatPanel {
       chip.title = `Enviar "${word}" como prueba local`;
       chip.innerHTML = `
         <span class="lcp-kw-word">${twitchChat.escapeHtml(word)}</span>
-        <span class="lcp-kw-count" data-kw-count="${norm}">${count}</span>
+        <span class="lcp-kw-count">${count}</span>
       `;
+      const badge = chip.querySelector('.lcp-kw-count');
+      this._keywordChipNodes.set(norm, { chip, badge, toggle: false, lastPulse: 0 });
+
       this._on(chip, 'click', () => {
         audio.playClick();
         const user = this.userInputEl?.value.trim() || this.options.defaultUser;
@@ -2149,26 +2718,63 @@ class LiveChatPanel {
           source: 'local'
         });
       });
-      this.keywordsWrapEl.appendChild(chip);
+      frag.appendChild(chip);
     });
+    this.keywordsWrapEl.appendChild(frag);
   }
 
-  _bumpKeywordChip(word) {
-    if (!this.keywordsWrapEl || !word) return;
+  _bumpKeywordChip(word, messageId = null) {
+    if (!word) return;
     const norm = twitchChat.normalizePhrase(word);
+    if (messageId) {
+      const dedupeKey = `${messageId}::${norm}`;
+      if (this._countedMsgWords.has(dedupeKey)) return;
+      this._countedMsgWords.add(dedupeKey);
+      if (this._countedMsgWords.size > 300) {
+        const first = this._countedMsgWords.values().next().value;
+        this._countedMsgWords.delete(first);
+      }
+    }
+
     const next = (this._keywordHits.get(norm) || 0) + 1;
     this._keywordHits.set(norm, next);
 
-    const badge = this.keywordsWrapEl.querySelector(`[data-kw-count="${norm}"]`);
-    if (badge) {
-      badge.textContent = String(next);
-      const chip = badge.closest('.lcp-keyword-chip');
-      if (chip) {
-        chip.classList.remove('kw-pulse');
-        void chip.offsetWidth;
-        chip.classList.add('kw-pulse');
-      }
+    const entry = this._keywordChipNodes.get(norm);
+    if (!entry) return;
+    if (entry.badge) entry.badge.textContent = String(next);
+
+    // Zero-reflow A/B twin animation with cooldown
+    const now = performance.now();
+    if (!perfManager.isFluid() && now - entry.lastPulse >= 200) {
+      entry.lastPulse = now;
+      entry.toggle = !entry.toggle;
+      entry.chip.classList.remove('kw-pulse-a', 'kw-pulse-b');
+      entry.chip.classList.add(entry.toggle ? 'kw-pulse-a' : 'kw-pulse-b');
     }
+  }
+
+  _triggerNeonRimPulse(accent = 'cyan') {
+    if (!this.neonRimEl || this._isCollapsed) return;
+    const now = performance.now();
+    const cooldown = perfManager.isFluid() ? 280 : 170;
+    if (now - this._lastRimPulse < cooldown) return;
+    this._lastRimPulse = now;
+    this._rimToggle = !this._rimToggle;
+
+    this.neonRimEl.dataset.accent = accent;
+    this.neonRimEl.classList.remove('rim-flash-a', 'rim-flash-b');
+    this.neonRimEl.classList.add(this._rimToggle ? 'rim-flash-a' : 'rim-flash-b');
+  }
+
+  _bumpCounterPulse() {
+    if (!this.counterEl) return;
+    this.counterEl.textContent = `${twitchChat.messageCount} msgs`;
+    const now = performance.now();
+    if (perfManager.isFluid() || now - this._lastCounterPulse < 180) return;
+    this._lastCounterPulse = now;
+    this._counterToggle = !this._counterToggle;
+    this.counterEl.classList.remove('counter-bump-a', 'counter-bump-b');
+    this.counterEl.classList.add(this._counterToggle ? 'counter-bump-a' : 'counter-bump-b');
   }
 
   _hydrateHistory() {
@@ -2177,18 +2783,19 @@ class LiveChatPanel {
     this._msgElements.clear();
 
     const recent = twitchChat.getRecentMessages(18);
+    const frag = document.createDocumentFragment();
     if (recent.length === 0) {
-      this._appendMessageNode({
+      frag.appendChild(this._createMessageNode({
         id: 'lcp_welcome',
         displayName: 'Ari Navidad',
         text: `Canal #${twitchChat.channel} listo. Las palabras del chat aparecerán aquí en vivo.`,
         isSystem: true,
         timeStr: this._nowTimeStr()
-      });
-      return;
+      }));
+    } else {
+      recent.forEach((msg) => frag.appendChild(this._createMessageNode(msg)));
     }
-
-    recent.forEach((msg) => this._appendMessageNode(msg));
+    this.feedEl.appendChild(frag);
     this._scrollToBottom(true);
   }
 
@@ -2206,7 +2813,6 @@ class LiveChatPanel {
       const raw = this.msgInputEl.value.trim();
       if (!raw) return;
 
-      // Enforce CRITICAL RULE in local test input too
       if (twitchChat.isCommandMessage(raw)) {
         this._showCommandWarning();
         this.msgInputEl.value = '';
@@ -2318,7 +2924,7 @@ class LiveChatPanel {
         if (this.scrollBottomBtnEl) {
           this.scrollBottomBtnEl.style.display = this._userScrolledUp ? 'inline-flex' : 'none';
         }
-      });
+      }, { passive: true });
     }
 
     if (this.scrollBottomBtnEl) {
@@ -2333,7 +2939,8 @@ class LiveChatPanel {
     this._unsubs.push(
       twitchChat.onChatEvent((payload) => {
         if (this._isDestroyed) return;
-        const msgObj = {
+        const hasKeywords = payload.matchedWords && payload.matchedWords.length > 0;
+        this._enqueueMessage({
           id: payload.id,
           displayName: payload.displayName,
           text: payload.rawText,
@@ -2341,13 +2948,13 @@ class LiveChatPanel {
           source: payload.source,
           matchedWords: payload.matchedWords || [],
           timeStr: this._nowTimeStr()
-        };
-        this._appendMessageNode(msgObj);
-        if (payload.matchedWords && payload.matchedWords.length > 0) {
-          payload.matchedWords.forEach((w) => this._bumpKeywordChip(w));
-        }
-        if (this.counterEl) {
-          this.counterEl.textContent = `${twitchChat.messageCount} msgs`;
+        });
+
+        if (hasKeywords) {
+          payload.matchedWords.forEach((w) => this._bumpKeywordChip(w, payload.id));
+          this._triggerNeonRimPulse('gold');
+        } else {
+          this._triggerNeonRimPulse('cyan');
         }
       })
     );
@@ -2357,8 +2964,9 @@ class LiveChatPanel {
         if (this._isDestroyed) return;
         this._applyHighlightToMessage(messageId, matchedWords, tag, accent);
         if (matchedWords && matchedWords.length > 0) {
-          matchedWords.forEach((w) => this._bumpKeywordChip(w));
+          matchedWords.forEach((w) => this._bumpKeywordChip(w, messageId));
         }
+        this._triggerNeonRimPulse(accent || 'gold');
       })
     );
 
@@ -2377,9 +2985,56 @@ class LiveChatPanel {
     );
   }
 
-  _appendMessageNode(msg) {
-    if (!this.feedEl) return;
+  _enqueueMessage(msg) {
+    this._pendingMsgs.push(msg);
+    if (this._flushRafId !== null || this._flushTimerId !== null) return;
 
+    const batchMs = perfManager.getChatBatchIntervalMs();
+    if (batchMs > 0) {
+      this._flushTimerId = setTimeout(() => {
+        this._flushTimerId = null;
+        this._flushPendingMessages();
+      }, batchMs);
+    } else {
+      this._flushRafId = requestAnimationFrame(() => {
+        this._flushRafId = null;
+        this._flushPendingMessages();
+      });
+    }
+  }
+
+  _flushPendingMessages() {
+    if (this._isDestroyed || !this.feedEl || this._pendingMsgs.length === 0) return;
+
+    const batch = this._pendingMsgs.splice(0);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < batch.length; i++) {
+      frag.appendChild(this._createMessageNode(batch[i]));
+    }
+    this.feedEl.appendChild(frag);
+
+    const maxVisible = perfManager.isFluid()
+      ? Math.min(35, this.options.maxVisibleMessages)
+      : this.options.maxVisibleMessages;
+
+    while (this.feedEl.children.length > maxVisible) {
+      const oldest = this.feedEl.firstElementChild;
+      if (oldest && oldest.dataset.msgId) {
+        this._msgElements.delete(oldest.dataset.msgId);
+      }
+      if (oldest) this.feedEl.removeChild(oldest);
+    }
+
+    this._bumpCounterPulse();
+
+    if (!this._userScrolledUp) {
+      this._scrollToBottom(false);
+    } else if (this.scrollBottomBtnEl) {
+      this.scrollBottomBtnEl.style.display = 'inline-flex';
+    }
+  }
+
+  _createMessageNode(msg) {
     const el = document.createElement('div');
     const hasMatch = msg.matchedWords && msg.matchedWords.length > 0;
     el.className = [
@@ -2395,6 +3050,7 @@ class LiveChatPanel {
     if (msg.id) {
       el.dataset.msgId = msg.id;
       el.dataset.rawText = msg.text || '';
+      this._msgElements.set(msg.id, el);
     }
 
     const badgeIcon = msg.isSystem
@@ -2413,27 +3069,19 @@ class LiveChatPanel {
       ${msg.gameTag ? `<span class="twitch-msg-game-tag tag-${twitchChat.escapeHtml(msg.gameAccent || 'cyan')}">${twitchChat.escapeHtml(msg.gameTag)}</span>` : ''}
     `;
 
-    this.feedEl.appendChild(el);
-    if (msg.id) {
-      this._msgElements.set(msg.id, el);
-    }
-
-    while (this.feedEl.children.length > this.options.maxVisibleMessages) {
-      const oldest = this.feedEl.firstElementChild;
-      if (oldest && oldest.dataset.msgId) {
-        this._msgElements.delete(oldest.dataset.msgId);
-      }
-      if (oldest) this.feedEl.removeChild(oldest);
-    }
-
-    if (!this._userScrolledUp) {
-      this._scrollToBottom(false);
-    } else if (this.scrollBottomBtnEl) {
-      this.scrollBottomBtnEl.style.display = 'inline-flex';
-    }
+    return el;
   }
 
   _applyHighlightToMessage(messageId, matchedWords = [], tag = '', accent = 'cyan') {
+    // Update pending queued message if not yet flushed to DOM (zero double-repaint!)
+    const pending = this._pendingMsgs.find((m) => m.id === messageId);
+    if (pending) {
+      pending.matchedWords = [...new Set([...(pending.matchedWords || []), ...matchedWords])];
+      pending.gameTag = tag;
+      pending.gameAccent = accent;
+      return;
+    }
+
     const el = this._msgElements.get(messageId);
     if (!el) return;
 
@@ -2497,24 +3145,18 @@ class LiveChatPanel {
   }
 
   _showCommandWarning() {
-    if (this.cmdWarningEl) {
-      this.cmdWarningEl.style.display = 'block';
-    }
+    if (this.cmdWarningEl) this.cmdWarningEl.style.display = 'block';
   }
 
   _hideCommandWarning() {
-    if (this.cmdWarningEl) {
-      this.cmdWarningEl.style.display = 'none';
-    }
+    if (this.cmdWarningEl) this.cmdWarningEl.style.display = 'none';
   }
 
   _scrollToBottom(force) {
     if (!this.feedEl) return;
-    if (force) {
-      this.feedEl.scrollTop = this.feedEl.scrollHeight;
-      if (this.scrollBottomBtnEl) this.scrollBottomBtnEl.style.display = 'none';
-    } else {
-      this.feedEl.scrollTop = this.feedEl.scrollHeight;
+    this.feedEl.scrollTop = this.feedEl.scrollHeight;
+    if (force && this.scrollBottomBtnEl) {
+      this.scrollBottomBtnEl.style.display = 'none';
     }
   }
 
@@ -2533,6 +3175,16 @@ class LiveChatPanel {
     if (this._isDestroyed) return;
     this._isDestroyed = true;
 
+    if (this._flushRafId !== null) {
+      cancelAnimationFrame(this._flushRafId);
+      this._flushRafId = null;
+    }
+    if (this._flushTimerId !== null) {
+      clearTimeout(this._flushTimerId);
+      this._flushTimerId = null;
+    }
+    this._pendingMsgs = [];
+
     this._unsubs.forEach((unsub) => {
       try { unsub(); } catch (_) {}
     });
@@ -2545,6 +3197,8 @@ class LiveChatPanel {
 
     this._msgElements.clear();
     this._keywordHits.clear();
+    this._keywordChipNodes.clear();
+    this._countedMsgWords.clear();
     twitchChat.clearActiveWatchWords();
     twitchChat.clearSimulationContext();
 
@@ -2552,16 +3206,27 @@ class LiveChatPanel {
       this.container.innerHTML = '';
     }
     this.rootEl = null;
+    this.neonRimEl = null;
   }
 }
 
 /**
  * Enhances the existing static Twitch chat docks inside Minigames 1-5
- * with an Auto-Simulation toggle & status dot sync without breaking existing IDs.
+ * with an Auto-Simulation toggle, status dot sync, and zero-reflow neon rim pulse.
  */
 function enhanceLegacyChatPanels() {
+  const legacyRims = [];
   for (let i = 1; i <= 5; i++) {
     const simBtn = document.getElementById(`m${i}-btn-dock-sim`);
+    const sidebar = document.getElementById(`m${i}-right-sidebar`);
+    if (sidebar && !sidebar.querySelector('.lcp-neon-rim')) {
+      const rim = document.createElement('div');
+      rim.className = 'lcp-neon-rim';
+      rim.setAttribute('aria-hidden', 'true');
+      sidebar.appendChild(rim);
+      legacyRims.push({ idx: i, rim, toggle: false, lastPulse: 0 });
+    }
+
     if (!simBtn || simBtn.dataset.enhanced === 'true') continue;
     simBtn.dataset.enhanced = 'true';
 
@@ -2589,6 +3254,25 @@ function enhanceLegacyChatPanels() {
       if (txt) txt.textContent = active ? 'Auto-Simulación: ON' : 'Auto-Simulación: OFF';
     });
   }
+
+  // Pulse ONLY the active legacy sidebar rim when chat messages arrive
+  if (legacyRims.length > 0) {
+    twitchChat.onChatEvent((payload) => {
+      const view = perfManager.activeView;
+      if (!view || !view.startsWith('minigame')) return;
+      const idx = Number(view.replace('minigame', ''));
+      const entry = legacyRims.find((r) => r.idx === idx);
+      if (!entry) return;
+      const now = performance.now();
+      if (now - entry.lastPulse < 200) return;
+      entry.lastPulse = now;
+      entry.toggle = !entry.toggle;
+      entry.rim.dataset.accent = payload.matchedWords?.length ? 'gold' : 'cyan';
+      entry.rim.classList.remove('rim-flash-a', 'rim-flash-b');
+      entry.rim.classList.add(entry.toggle ? 'rim-flash-a' : 'rim-flash-b');
+    });
+  }
+
   twitchChat.syncStatusUI();
 }
 
@@ -2597,16 +3281,18 @@ function enhanceLegacyChatPanels() {
 // MODULE: js/modules/game-engine.js
 // ==========================================
 /**
- * Ari-Navidad Core Minigame Engine & Lifecycle Manager
+ * Ari-Navidad Core Minigame Engine & Lifecycle Manager (60 FPS Optimized)
  * ---------------------------------------------------------------------------
  * Guarantees smooth, zero-leak transitions across all 25 minigames:
- * - GameScope tracks & disposes every requestAnimationFrame, timeout, interval,
- *   DOM/window listener, ResizeObserver, and Twitch chat subscription.
- * - BaseMinigame provides the standard HTML5/Canvas/JS contract and HiDPI
- *   canvas helpers for every new minigame.
- * - GameHost mounts/unmounts any minigame inside #view-arcade-host alongside
- *   the reusable LiveChatPanel without ever covering the playable stage.
+ * - GameScope tracks & disposes every requestAnimationFrame (auto-pausing
+ *   when tab is hidden), timeout, interval, listener, ResizeObserver, and
+ *   Twitch chat subscription.
+ * - BaseMinigame provides adaptive HiDPI Canvas scaling (via perfManager),
+ *   rAF-coalesced resizing, and clean victory/chat-hit helpers.
+ * - GameHost mounts/unmounts any minigame inside #view-arcade-host, frees GPU
+ *   canvas buffers on exit, and triggers fast GPU stage-swap transitions.
  */
+
 
 
 
@@ -2618,30 +3304,55 @@ class GameScope {
     this.label = label;
     this.disposed = false;
     this._rafs = new Set();
+    this._rafControllers = new Set();
     this._timeouts = new Set();
     this._intervals = new Set();
     this._listeners = [];
     this._chatUnsubs = [];
+    this._perfUnsubs = [];
     this._observers = [];
     this._cleanups = [];
+
+    // Auto-pause / auto-resume all managed rAF loops when browser tab hides/shows
+    const unsubVis = perfManager.onVisibilityChange((hidden) => {
+      if (this.disposed) return;
+      this._rafControllers.forEach((ctrl) => {
+        if (hidden) ctrl.pauseForVisibility();
+        else ctrl.resumeForVisibility();
+      });
+    });
+    this._perfUnsubs.push(unsubVis);
   }
 
   /**
-   * Starts a leak-safe requestAnimationFrame loop with clamped delta-time (seconds).
-   * Returns a stop() function.
+   * Starts a leak-safe, visibility-aware requestAnimationFrame loop with
+   * clamped delta-time (seconds). Returns a stop() function.
    */
-  raf(callback) {
+  raf(callback, options = {}) {
     if (this.disposed) return () => {};
     let active = true;
     let rafId = null;
     let lastTime = performance.now();
+    let lastRender = 0;
+    const minFrameMs = options.fpsCap && options.fpsCap < 58 ? (1000 / options.fpsCap) : 0;
 
     const step = (now) => {
-      if (!active || this.disposed) return;
+      if (!active || this.disposed || perfManager.isDocumentHidden()) {
+        rafId = null;
+        return;
+      }
       this._rafs.delete(rafId);
+      rafId = null;
+
+      if (minFrameMs > 0 && lastRender > 0 && (now - lastRender) < minFrameMs) {
+        rafId = requestAnimationFrame(step);
+        this._rafs.add(rafId);
+        return;
+      }
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+      lastRender = now;
 
       try {
         callback(dt, now);
@@ -2649,17 +3360,39 @@ class GameScope {
         console.error(`[GameScope:${this.label}] rAF error:`, err);
       }
 
-      if (active && !this.disposed) {
+      if (active && !this.disposed && !perfManager.isDocumentHidden()) {
         rafId = requestAnimationFrame(step);
         this._rafs.add(rafId);
       }
     };
 
-    rafId = requestAnimationFrame(step);
-    this._rafs.add(rafId);
+    const ctrl = {
+      pauseForVisibility: () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          this._rafs.delete(rafId);
+          rafId = null;
+        }
+      },
+      resumeForVisibility: () => {
+        if (active && !this.disposed && rafId === null) {
+          lastTime = performance.now();
+          lastRender = 0;
+          rafId = requestAnimationFrame(step);
+          this._rafs.add(rafId);
+        }
+      }
+    };
+    this._rafControllers.add(ctrl);
+
+    if (!perfManager.isDocumentHidden()) {
+      rafId = requestAnimationFrame(step);
+      this._rafs.add(rafId);
+    }
 
     return () => {
       active = false;
+      this._rafControllers.delete(ctrl);
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         this._rafs.delete(rafId);
@@ -2687,7 +3420,7 @@ class GameScope {
   setInterval(fn, intervalMs) {
     if (this.disposed) return null;
     const id = window.setInterval(() => {
-      if (!this.disposed) fn();
+      if (!this.disposed && !perfManager.isDocumentHidden()) fn();
     }, intervalMs);
     this._intervals.add(id);
     return id;
@@ -2713,15 +3446,23 @@ class GameScope {
 
   observeResize(element, callback) {
     if (this.disposed || !element) return () => {};
-    if (typeof ResizeObserver !== 'undefined') {
-      const obs = new ResizeObserver((entries) => {
+    let pendingRaf = null;
+    const schedule = (entries) => {
+      if (pendingRaf !== null || this.disposed) return;
+      pendingRaf = requestAnimationFrame(() => {
+        pendingRaf = null;
         if (!this.disposed) callback(entries);
       });
+      this._rafs.add(pendingRaf);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const obs = new ResizeObserver((entries) => schedule(entries));
       obs.observe(element);
       this._observers.push(obs);
       return () => obs.disconnect();
     }
-    return this.on(window, 'resize', () => callback([]));
+    return this.on(window, 'resize', () => schedule([]), { passive: true });
   }
 
   onChatEvent(handler) {
@@ -2760,6 +3501,15 @@ class GameScope {
     return unsub;
   }
 
+  onQualityChange(handler) {
+    if (this.disposed) return () => {};
+    const unsub = perfManager.onModeChange((mode) => {
+      if (!this.disposed) handler(mode);
+    });
+    this._perfUnsubs.push(unsub);
+    return unsub;
+  }
+
   addCleanup(fn) {
     if (typeof fn === 'function') {
       this._cleanups.push(fn);
@@ -2781,6 +3531,7 @@ class GameScope {
     if (this.disposed) return;
     this.disposed = true;
 
+    this._rafControllers.clear();
     this._rafs.forEach((id) => cancelAnimationFrame(id));
     this._rafs.clear();
 
@@ -2799,6 +3550,11 @@ class GameScope {
       try { unsub(); } catch (_) {}
     });
     this._chatUnsubs = [];
+
+    this._perfUnsubs.forEach((unsub) => {
+      try { unsub(); } catch (_) {}
+    });
+    this._perfUnsubs = [];
 
     this._observers.forEach((obs) => {
       try { obs.disconnect(); } catch (_) {}
@@ -2825,6 +3581,7 @@ class BaseMinigame {
     this.chatPanel = context.chatPanel;
     this.audio = audio;
     this.confetti = confetti;
+    this.perf = perfManager;
     this.appState = context.appState;
     this.isMounted = false;
   }
@@ -2843,7 +3600,8 @@ class BaseMinigame {
   }
 
   /**
-   * Creates a crisp HiDPI canvas that adapts cleanly to its wrapper element.
+   * Creates an adaptive HiDPI canvas synced with perfManager quality mode
+   * (dpr = 1 in Fluida mode, <= 1.5 in Alta mode) and coalesced ResizeObserver.
    */
   createResponsiveCanvas(wrapperEl, options = {}) {
     const minHeight = options.minHeight || 420;
@@ -2851,14 +3609,18 @@ class BaseMinigame {
     canvas.className = options.className || 'arcade-game-canvas';
     wrapperEl.appendChild(canvas);
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', options.alpha === false ? { alpha: false } : undefined);
     const state = { width: 800, height: minHeight, dpr: 1 };
 
     const syncSize = () => {
       const rect = wrapperEl.getBoundingClientRect();
       const cssW = Math.max(320, Math.floor(rect.width || 800));
       const cssH = Math.max(minHeight, Math.floor(rect.height || minHeight));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = perfManager.getCanvasDpr();
+
+      if (state.width === cssW && state.height === cssH && state.dpr === dpr && canvas.width > 0) {
+        return;
+      }
 
       state.width = cssW;
       state.height = cssH;
@@ -2868,7 +3630,9 @@ class BaseMinigame {
       canvas.height = Math.floor(cssH * dpr);
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
 
       if (typeof options.onResize === 'function') {
         options.onResize(state);
@@ -2877,6 +3641,13 @@ class BaseMinigame {
 
     syncSize();
     this.scope.observeResize(wrapperEl, syncSize);
+    this.scope.onQualityChange(() => syncSize());
+
+    // Release GPU canvas backing buffer deterministically on dispose
+    this.scope.addCleanup(() => {
+      canvas.width = 0;
+      canvas.height = 0;
+    });
 
     return {
       canvas,
@@ -2886,8 +3657,8 @@ class BaseMinigame {
     };
   }
 
-  startLoop(tickFn) {
-    return this.scope.raf(tickFn);
+  startLoop(tickFn, options = {}) {
+    return this.scope.raf(tickFn, options);
   }
 
   markChatHit(payloadOrMsgId, { matchedWords = [], tag = 'EN JUEGO', accent = 'cyan' } = {}) {
@@ -2907,7 +3678,7 @@ class BaseMinigame {
       this.appState.spinsAvailable = (this.appState.spinsAvailable || 0) + 1;
       this.appState.hasWonMinigame = true;
     }
-    this.confetti.blast(150);
+    this.confetti.blast(140);
     this.audio.playVictoryFanfare();
     if (typeof this.context.onVictory === 'function') {
       this.context.onVictory({
@@ -2922,10 +3693,8 @@ class BaseMinigame {
 }
 
 /**
- * Interactive Neon Canvas Stage used for catalog blueprint slots (Games 6-25)
- * before each individual game module is implemented. Lets the streamer verify
- * 60fps Canvas rendering, live Twitch word ingestion, keyword highlighting,
- * and zero-leak resource disposal immediately.
+ * Interactive 60 FPS Neon Canvas Stage for catalog blueprint slots (Games 6-25).
+ * Uses cached offscreen backdrop + zero shadowBlur + pre-measured orb labels.
  */
 class ArchitecturePreviewMinigame extends BaseMinigame {
   mount() {
@@ -2938,6 +3707,7 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
     this._fpsFrames = 0;
     this._fpsTimer = 0;
     this.time = 0;
+    this._bgCacheCanvas = null;
 
     const keywords = this.meta.keywords || ['nieve', 'regalo', 'turbo', 'navidad'];
 
@@ -2946,7 +3716,7 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
         <div class="arcade-hud-strip">
           <div class="arcade-hud-chip">
             <span class="chip-label">ESTADO</span>
-            <span class="chip-val cyan">MOTOR LISTO · FASE BASE</span>
+            <span class="chip-val cyan">MOTOR 60 FPS · LISTO</span>
           </div>
           <div class="arcade-hud-chip">
             <span class="chip-label">PALABRAS RECIBIDAS</span>
@@ -2985,11 +3755,25 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
     this.resourcePillEl = this.container.querySelector('[data-role="resource-pill"]');
     const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
 
-    this.canvasCtrl = this.createResponsiveCanvas(wrap, { minHeight: 420 });
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 420,
+      alpha: false,
+      onResize: ({ width, height }) => this._rebuildBackgroundCache(width, height)
+    });
+
+    const { width, height } = this.canvasCtrl.getSize();
+    this._rebuildBackgroundCache(width, height);
+
+    this.scope.addCleanup(() => {
+      if (this._bgCacheCanvas) {
+        this._bgCacheCanvas.width = 0;
+        this._bgCacheCanvas.height = 0;
+        this._bgCacheCanvas = null;
+      }
+    });
 
     const keywordSet = new Set(keywords.map((w) => this.chat.normalizeWord(w)));
 
-    // Listen to EVERY clean chat message in real time
     this.scope.onChatEvent((payload) => {
       this.totalWords += payload.words.length;
       if (this.statWordsEl) this.statWordsEl.textContent = String(this.totalWords);
@@ -3016,15 +3800,59 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
       this._spawnWordOrb(payload.primaryWord, payload.displayName, payload.userColor, isKey);
     });
 
-    // Update diagnostics pill periodically via tracked timer
     this.scope.setInterval(() => {
       if (!this.resourcePillEl) return;
       const r = this.scope.getActiveResourceCounts();
-      this.resourcePillEl.textContent = `rAF: ${r.rafs} · Timers: ${r.intervals + r.timeouts} · ChatSubs: ${r.chatSubs}`;
+      const modeLabel = perfManager.isFluid() ? 'FLUIDA' : 'ALTA';
+      this.resourcePillEl.textContent = `${modeLabel} · rAF: ${r.rafs} · ChatSubs: ${r.chatSubs}`;
     }, 500);
 
-    // Start tracked 60fps Canvas loop
     this.startLoop((dt) => this._updateAndDraw(dt));
+  }
+
+  _rebuildBackgroundCache(width, height) {
+    const bg = this._bgCacheCanvas || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0e0524');
+    grad.addColorStop(0.55, '#1b0938');
+    grad.addColorStop(1, '#090314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Pre-bake static synthwave perspective horizon grid in a single batched stroke
+    const horizonY = height * 0.68;
+    g.strokeStyle = 'rgba(0, 240, 255, 0.14)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8;
+      const y = horizonY + t * t * (height - horizonY);
+      g.moveTo(0, y);
+      g.lineTo(width, y);
+    }
+    const cols = 12;
+    for (let i = -cols; i <= cols; i++) {
+      g.moveTo(width * 0.5 + i * 32, horizonY);
+      g.lineTo(width * 0.5 + i * 110, height);
+    }
+    g.stroke();
+
+    // Soft central radial ambient glow pre-baked
+    const radial = g.createRadialGradient(width * 0.5, height * 0.36, 10, width * 0.5, height * 0.36, 135);
+    radial.addColorStop(0, 'rgba(255, 0, 127, 0.28)');
+    radial.addColorStop(0.6, 'rgba(0, 240, 255, 0.1)');
+    radial.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = radial;
+    g.beginPath();
+    g.arc(width * 0.5, height * 0.36, 135, 0, Math.PI * 2);
+    g.fill();
+
+    this._bgCacheCanvas = bg;
   }
 
   reset() {
@@ -3039,25 +3867,37 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
 
   _spawnWordOrb(word, author, color, isKey) {
     const { width, height } = this.canvasCtrl.getSize();
+    const { ctx } = this.canvasCtrl;
     const x = 90 + Math.random() * Math.max(80, width - 180);
     const y = height - 44;
+    const upper = word.toUpperCase();
+
+    // Measure text ONCE on spawn (zero measureText per frame)
+    let boxW = 96;
+    if (ctx) {
+      ctx.font = `700 ${isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
+      boxW = Math.max(76, ctx.measureText(upper).width + 28);
+    }
 
     this.wordOrbs.push({
-      word: word.toUpperCase(),
+      word: upper,
       author,
       color: isKey ? '#ffe600' : (color || '#00f0ff'),
       isKey,
       x,
       y,
+      boxW,
+      boxH: isKey ? 36 : 30,
       vx: (Math.random() - 0.5) * 48,
       vy: -(75 + Math.random() * 55),
       alpha: 1,
-      scale: isKey ? 1.18 : 1,
-      life: 3.4
+      life: 3.2
     });
 
-    const burstCount = isKey ? 22 : 10;
+    const maxParticles = Math.round(140 * perfManager.getParticleScale());
+    const burstCount = Math.max(4, Math.round((isKey ? 20 : 9) * perfManager.getParticleScale()));
     for (let i = 0; i < burstCount; i++) {
+      if (this.particles.length >= maxParticles) this.particles.shift();
       const ang = Math.random() * Math.PI * 2;
       const spd = 40 + Math.random() * (isKey ? 150 : 90);
       this.particles.push({
@@ -3065,14 +3905,15 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        r: isKey ? 2.5 + Math.random() * 3 : 1.5 + Math.random() * 2,
+        r: isKey ? 2.4 + Math.random() * 2.8 : 1.5 + Math.random() * 2,
         color: isKey ? (i % 2 === 0 ? '#ffe600' : '#ff007f') : '#00f0ff',
-        life: 0.7 + Math.random() * 0.5,
-        maxLife: 1.2
+        life: 0.65 + Math.random() * 0.45,
+        maxLife: 1.1
       });
     }
 
-    if (this.wordOrbs.length > 32) {
+    const maxOrbs = perfManager.isFluid() ? 18 : 30;
+    if (this.wordOrbs.length > maxOrbs) {
       this.wordOrbs.shift();
     }
   }
@@ -3090,68 +3931,34 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
 
     const { ctx } = this.canvasCtrl;
     const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
 
-    // Vicefest Neon Winter Gradient Background
-    const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, '#0e0524');
-    grad.addColorStop(0.55, '#1b0938');
-    grad.addColorStop(1, '#090314');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
-
-    // Subtle synthwave perspective horizon grid
-    const horizonY = height * 0.68;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.14)';
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8;
-      const y = horizonY + t * t * (height - horizonY);
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
+    // 1. Blit pre-baked static background + grid in a single drawImage call
+    if (this._bgCacheCanvas) {
+      ctx.drawImage(this._bgCacheCanvas, 0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#0e0524';
+      ctx.fillRect(0, 0, width, height);
     }
-    const cols = 12;
-    for (let i = -cols; i <= cols; i++) {
-      const topX = width / 2 + i * 32;
-      const botX = width / 2 + i * 110;
-      ctx.beginPath();
-      ctx.moveTo(topX, horizonY);
-      ctx.lineTo(botX, height);
-      ctx.stroke();
-    }
-    ctx.restore();
 
-    // Central glowing emblem for this game blueprint
-    const centerY = height * 0.36 + Math.sin(this.time * 2.2) * 6;
-    ctx.save();
-    const radial = ctx.createRadialGradient(width / 2, centerY, 10, width / 2, centerY, 125);
-    radial.addColorStop(0, 'rgba(255, 0, 127, 0.28)');
-    radial.addColorStop(0.6, 'rgba(0, 240, 255, 0.1)');
-    radial.addColorStop(1, 'transparent');
-    ctx.fillStyle = radial;
-    ctx.beginPath();
-    ctx.arc(width / 2, centerY, 125, 0, Math.PI * 2);
-    ctx.fill();
-
+    // 2. Central emblem (zero shadowBlur)
+    const centerY = height * 0.36 + Math.sin(this.time * 2.2) * 5;
     ctx.textAlign = 'center';
-    ctx.font = '56px sans-serif';
-    ctx.fillText(this.meta.icon || '🎮', width / 2, centerY + 12);
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = '54px sans-serif';
+    ctx.fillText(this.meta.icon || '🎮', width * 0.5, centerY + 12);
 
     ctx.font = '700 22px "Luckiest Guy", sans-serif';
+    ctx.fillStyle = '#090314';
+    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width * 0.5 + 2, centerY + 58);
     ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = 'rgba(255, 0, 127, 0.75)';
-    ctx.shadowBlur = 14;
-    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width / 2, centerY + 56);
+    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width * 0.5, centerY + 56);
 
-    ctx.shadowBlur = 0;
     ctx.font = '600 13px "Montserrat", sans-serif';
     ctx.fillStyle = '#bfefff';
-    ctx.fillText('Escribe palabras normales en el Chat en Vivo o activa el Simulador para probar el flujo en tiempo real', width / 2, centerY + 80);
-    ctx.restore();
+    ctx.fillText('Escribe palabras normales en el Chat en Vivo o activa el Simulador para probar el flujo en tiempo real', width * 0.5, centerY + 80);
 
-    // Particles
+    // 3. Particles (zero save/restore)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -3162,16 +3969,16 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.vy += 120 * dt;
-      ctx.save();
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
 
-    // Floating Word Orbs from Twitch chat
+    // 4. Floating Word Orbs (pre-measured widths, zero save/restore)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     for (let i = this.wordOrbs.length - 1; i >= 0; i--) {
       const o = this.wordOrbs[i];
       o.life -= dt;
@@ -3182,40 +3989,32 @@ class ArchitecturePreviewMinigame extends BaseMinigame {
       o.x += o.vx * dt;
       o.y += o.vy * dt;
       o.vy *= 0.985;
-      o.alpha = Math.min(1, o.life / 0.8);
+      ctx.globalAlpha = Math.min(1, o.life / 0.8);
 
-      ctx.save();
-      ctx.globalAlpha = o.alpha;
-      ctx.font = `700 ${o.isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
-      const textW = ctx.measureText(o.word).width;
-      const padX = 14;
-      const boxW = Math.max(76, textW + padX * 2);
-      const boxH = o.isKey ? 36 : 30;
-
-      ctx.fillStyle = o.isKey ? 'rgba(255, 0, 127, 0.85)' : 'rgba(12, 6, 28, 0.86)';
+      ctx.fillStyle = o.isKey ? 'rgba(255, 0, 127, 0.86)' : 'rgba(12, 6, 28, 0.88)';
       ctx.strokeStyle = o.color;
-      ctx.lineWidth = o.isKey ? 2.5 : 1.5;
+      ctx.lineWidth = o.isKey ? 2.4 : 1.5;
       ctx.beginPath();
-      ctx.roundRect(o.x - boxW / 2, o.y - boxH / 2, boxW, boxH, 10);
+      ctx.roundRect(o.x - o.boxW * 0.5, o.y - o.boxH * 0.5, o.boxW, o.boxH, 10);
       ctx.fill();
       ctx.stroke();
 
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${o.isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
       ctx.fillStyle = '#ffffff';
       ctx.fillText(o.word, o.x, o.y + 1);
 
       ctx.font = '700 11px "Rajdhani", sans-serif';
       ctx.fillStyle = o.color;
-      ctx.fillText(o.author, o.x, o.y - boxH / 2 - 9);
-      ctx.restore();
+      ctx.fillText(o.author, o.x, o.y - o.boxH * 0.5 - 9);
     }
+
+    ctx.globalAlpha = 1;
   }
 }
 
 /**
  * Unified Host View Controller for Games 6-25 inside #view-arcade-host.
- * Ensures clean mount/unmount transitions with zero memory or rAF leaks.
+ * Ensures clean mount/unmount transitions with zero memory, GPU, or rAF leaks.
  */
 class GameHost {
   constructor(options = {}) {
@@ -3225,6 +4024,7 @@ class GameHost {
     this.currentInstance = null;
     this.currentScope = null;
     this.currentChatPanel = null;
+    this._swapToggle = false;
 
     this.hostViewEl = null;
     this.tagEl = null;
@@ -3283,7 +4083,7 @@ class GameHost {
 
   /**
    * Atomically tears down the active minigame, its GameScope (rAFs, timers, listeners),
-   * its LiveChatPanel, and resets active audio/chat round state.
+   * GPU canvas backing stores, its LiveChatPanel, and resets active audio/chat state.
    */
   unmountCurrent() {
     if (this.currentInstance) {
@@ -3311,6 +4111,11 @@ class GameHost {
     audio.stopMelody();
 
     if (this.stageMountEl) {
+      // Explicitly free any GPU canvas buffers before clearing DOM
+      this.stageMountEl.querySelectorAll('canvas').forEach((c) => {
+        c.width = 0;
+        c.height = 0;
+      });
       this.stageMountEl.innerHTML = '';
     }
     if (this.chatMountEl) {
@@ -3324,9 +4129,10 @@ class GameHost {
   }
 
   /**
-   * Mounts a catalog game cleanly inside #view-arcade-host.
+   * Mounts a catalog game cleanly inside #view-arcade-host with optional
+   * GPU stage-swap animation when jumping directly between games.
    */
-  mountGame(meta, GameClass = null) {
+  mountGame(meta, GameClass = null, options = {}) {
     if (!this.hostViewEl) this.initDOM();
     if (!this.stageMountEl || !this.chatMountEl) return;
 
@@ -3364,7 +4170,18 @@ class GameHost {
       }
     }
 
-    // 3. Mount reusable LiveChatPanel on the side dock (never covering game stage)
+    // 3. Trigger fast zero-reflow GPU stage swap animation when stepping Prev/Next
+    if (this.layoutEl && (options.direction === 'next' || options.direction === 'prev')) {
+      this._swapToggle = !this._swapToggle;
+      const suffix = this._swapToggle ? 'a' : 'b';
+      this.layoutEl.classList.remove(
+        'stage-swap-next-a', 'stage-swap-next-b',
+        'stage-swap-prev-a', 'stage-swap-prev-b'
+      );
+      this.layoutEl.classList.add(`stage-swap-${options.direction}-${suffix}`);
+    }
+
+    // 4. Mount reusable LiveChatPanel on the side dock (never covering game stage)
     this.currentChatPanel = new LiveChatPanel(this.chatMountEl, {
       gameTitle: meta.title,
       chatHint: meta.chatHint || `Escribe palabras normales: ${(meta.keywords || []).slice(0, 4).join(', ')}`,
@@ -3377,7 +4194,7 @@ class GameHost {
       }
     }).mount();
 
-    // 4. Create isolated GameScope and instantiate game class (or interactive preview stage)
+    // 5. Create isolated GameScope and instantiate game class (or interactive preview stage)
     this.currentScope = new GameScope(meta.id);
     const ResolvedClass = GameClass || ArchitecturePreviewMinigame;
     const context = {
@@ -7929,6 +8746,7 @@ class MinigameTwitchShowdown {
 
 
 
+
 // Central Application State
 const appState = {
   spinsAvailable: 0,
@@ -8011,8 +8829,10 @@ function initApp() {
   btnClaimChat = document.getElementById('btn-claim-chat');
   btnPrizeDone = document.getElementById('btn-prize-done');
 
-  // 1. Initialize Snow particles on canvas
-  new SnowSystem('snow-canvas');
+  // 1. Initialize GPU-optimized Snow & Chat Sparkle Canvas System
+  const snowSystem = new SnowSystem('snow-canvas');
+  window.ariSnow = snowSystem;
+  window.ariPerf = perfManager;
 
   // 2. Initialize Roulette with App State
   const roulette = new ChristmasRoulette(appState, (prize, isDemo) => {
@@ -8117,6 +8937,106 @@ function initApp() {
       roulette.drawWheel(roulette.currentRotation);
       roulette.updateControlsState();
     }
+  });
+
+  // Quality / Animations Mode Toggle (Alta vs Fluida 60 FPS)
+  const qualityToggleBtn = document.getElementById('quality-toggle');
+  const qualityIcon = document.getElementById('quality-icon');
+  const qualityText = document.getElementById('quality-text');
+
+  const syncQualityButtonUI = (mode) => {
+    const isFluid = mode === 'fluid';
+    if (qualityToggleBtn) {
+      qualityToggleBtn.classList.toggle('mode-fluid', isFluid);
+      qualityToggleBtn.setAttribute('aria-pressed', isFluid ? 'true' : 'false');
+    }
+    if (qualityIcon) qualityIcon.textContent = isFluid ? '⚡' : '✨';
+    if (qualityText) qualityText.textContent = isFluid ? 'Fluida' : 'Alta';
+  };
+
+  syncQualityButtonUI(perfManager.getMode());
+  perfManager.onModeChange((mode) => {
+    syncQualityButtonUI(mode);
+    try {
+      window.dispatchEvent(new CustomEvent('ari:quality-change', { detail: { mode } }));
+    } catch (_) {}
+  });
+
+  window.ariSetQualityMode = (mode) => {
+    perfManager.setMode(mode);
+  };
+
+  if (qualityToggleBtn) {
+    qualityToggleBtn.onclick = (e) => {
+      e.preventDefault();
+      audio.playClick();
+      const next = perfManager.toggleMode();
+      if (next === 'fluid') {
+        showToast('⚡ Modo Fluido activado: 60 FPS máximos para directo y minijuegos', '⚡');
+      } else {
+        showToast('✨ Modo Calidad Alta activado: nieve, luces y brillos Vicefest', '✨');
+      }
+    };
+  }
+
+  // Global Zero-Reflow Chat Activity Visual Feedback (Header Pill + Snow Canvas Sparks)
+  const chatPillEl = document.getElementById('twitch-ws-pill');
+  const chatRippleEl = document.getElementById('twitch-ws-ripple');
+  const chatActivityBadge = document.getElementById('twitch-chat-activity-badge');
+  let cachedPillOrigin = null;
+  let lastHeaderChatPulse = 0;
+  let headerPulseToggle = false;
+  let pillResizeTimer = null;
+
+  const updatePillOrigin = () => {
+    if (!chatPillEl || !chatPillEl.getBoundingClientRect) return;
+    const rect = chatPillEl.getBoundingClientRect();
+    if (rect.width > 0) {
+      cachedPillOrigin = {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5
+      };
+    }
+  };
+
+  updatePillOrigin();
+  window.addEventListener('resize', () => {
+    clearTimeout(pillResizeTimer);
+    pillResizeTimer = setTimeout(updatePillOrigin, 150);
+  }, { passive: true });
+
+  const triggerGlobalChatFeedback = (accent = 'cyan', sparkCount = 2) => {
+    const now = performance.now();
+    const minInterval = perfManager.isFluid() ? 260 : 150;
+    if (now - lastHeaderChatPulse < minInterval) return;
+    lastHeaderChatPulse = now;
+    headerPulseToggle = !headerPulseToggle;
+
+    if (chatPillEl) {
+      chatPillEl.dataset.accent = accent;
+      chatPillEl.classList.remove('pill-pulse-a', 'pill-pulse-b');
+      chatPillEl.classList.add(headerPulseToggle ? 'pill-pulse-a' : 'pill-pulse-b');
+    }
+    if (chatRippleEl) {
+      chatRippleEl.classList.remove('ripple-a', 'ripple-b');
+      chatRippleEl.classList.add(headerPulseToggle ? 'ripple-a' : 'ripple-b');
+    }
+    if (chatActivityBadge) {
+      chatActivityBadge.classList.remove('spark-a', 'spark-b');
+      chatActivityBadge.classList.add(headerPulseToggle ? 'spark-a' : 'spark-b');
+    }
+    if (snowSystem) {
+      snowSystem.spawnChatSpark({ accent, count: sparkCount, origin: cachedPillOrigin });
+    }
+  };
+
+  twitchChat.onChatEvent((payload) => {
+    const isHit = payload.matchedWords && payload.matchedWords.length > 0;
+    triggerGlobalChatFeedback(isHit ? 'gold' : 'cyan', isHit ? 4 : 2);
+  });
+
+  twitchChat.onWordHighlight(({ accent }) => {
+    triggerGlobalChatFeedback(accent || 'gold', 4);
   });
 
   // Audio Control Button Setup
@@ -8234,7 +9154,7 @@ function initApp() {
   }
 
   // Open any of the 25 catalog minigames with deterministic teardown & mounting
-  const openCatalogGame = (numOrId) => {
+  const openCatalogGame = (numOrId, options = {}) => {
     const meta = typeof numOrId === 'number' || /^\d+$/.test(String(numOrId))
       ? gameRegistry.getByNumber(Number(numOrId))
       : gameRegistry.getById(String(numOrId));
@@ -8253,7 +9173,7 @@ function initApp() {
     audio.playClick();
     router.navigateTo('arcade-host');
     const GameClass = gameRegistry.getGameClass(meta.id);
-    gameHost.mountGame(meta, GameClass);
+    gameHost.mountGame(meta, GameClass, options);
   };
 
   // Global direct access bridges (all 25 games)
@@ -8272,7 +9192,7 @@ function initApp() {
       e.preventDefault();
       const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
       const prevNum = curNum <= 1 ? 25 : curNum - 1;
-      openCatalogGame(prevNum);
+      openCatalogGame(prevNum, { direction: 'prev' });
     };
   }
   if (btnNextArcade) {
@@ -8280,7 +9200,7 @@ function initApp() {
       e.preventDefault();
       const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
       const nextNum = curNum >= 25 ? 1 : curNum + 1;
-      openCatalogGame(nextNum);
+      openCatalogGame(nextNum, { direction: 'next' });
     };
   }
 
@@ -8327,6 +9247,7 @@ function initApp() {
         return;
       }
 
+      const frag = document.createDocumentFragment();
       games.forEach((g) => {
         const card = document.createElement('article');
         const btnClass = g.accent === 'pink'
@@ -8365,8 +9286,9 @@ function initApp() {
             openCatalogGame(g.id);
           };
         }
-        gridEl.appendChild(card);
+        frag.appendChild(card);
       });
+      gridEl.appendChild(frag);
     };
 
     if (filtersEl) {
@@ -8389,9 +9311,13 @@ function initApp() {
     }
 
     if (searchInput) {
+      let searchDebounce = null;
       searchInput.addEventListener('input', () => {
-        searchQuery = searchInput.value;
-        renderGrid();
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => {
+          searchQuery = searchInput.value;
+          renderGrid();
+        }, 120);
       });
     }
 
@@ -8440,10 +9366,6 @@ function initApp() {
     if (audio && audio.playClick) audio.playClick();
     if (router) {
       router.navigateTo(viewKey);
-    }
-    if (viewKey === 'roulette' && window.ariRoulette) {
-      window.ariRoulette.drawWheel(window.ariRoulette.currentRotation || 0);
-      window.ariRoulette.updateControlsState();
     }
     if (viewKey === 'lobby') {
       document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('modal-show'));

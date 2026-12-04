@@ -1,7 +1,15 @@
 /**
- * Ari-Navidad Confetti Celebration FX
- * High-performance particle celebration for Victory Royale and Roulette Drops.
+ * Ari-Navidad Confetti Celebration FX (60 FPS Optimized)
+ * ---------------------------------------------------------------------------
+ * High-performance particle celebration for Victory Royale and Roulette Drops:
+ * - Zero ctx.save()/restore() per particle (direct setTransform matrix).
+ * - Delta-time normalized physics + automatic pause on document.hidden.
+ * - Adapts particle budget automatically to Alta / Fluida quality mode.
  */
+
+import { perfManager } from './performance.js';
+
+const CONFETTI_MAX_PARTICLES = 220;
 
 export class ConfettiCannon {
   constructor(canvasId = 'confetti-canvas') {
@@ -10,21 +18,42 @@ export class ConfettiCannon {
     this.ctx = this.canvas.getContext('2d');
     this.particles = [];
     this.animationId = null;
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    this.lastTimestamp = 0;
+    this.resizeTimer = null;
+    this.width = window.innerWidth || 1280;
+    this.height = window.innerHeight || 800;
+
+    this._boundAnimate = (ts) => this.animate(ts);
+    this._boundResize = () => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => this.resize(), 120);
+    };
 
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this._boundResize, { passive: true });
+    perfManager.onVisibilityChange((hidden) => {
+      if (hidden && this.animationId) {
+        cancelAnimationFrame(this.animationId);
+        this.animationId = null;
+      } else if (!hidden && this.particles.length > 0 && !this.animationId) {
+        this.lastTimestamp = performance.now();
+        this.animationId = requestAnimationFrame(this._boundAnimate);
+      }
+    });
   }
 
   resize() {
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.canvas.width = this.width;
-    this.canvas.height = this.height;
+    this.width = window.innerWidth || 1280;
+    this.height = window.innerHeight || 800;
+    if (this.canvas) {
+      this.canvas.width = this.width;
+      this.canvas.height = this.height;
+    }
   }
 
   blast(count = 120) {
+    if (!this.canvas || !this.ctx) return;
+
     const colors = [
       '#ff007f', // GTA Pink
       '#00f0ff', // GTA Cyan
@@ -35,83 +64,100 @@ export class ConfettiCannon {
       '#ffffff'  // Pure White
     ];
 
-    const originX = this.width / 2;
+    const isFluid = perfManager.isFluid();
+    const scaledCount = Math.max(24, Math.round(count * perfManager.getParticleScale()));
+    const originX = this.width * 0.5;
     const originY = this.height * 0.45;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < scaledCount; i++) {
+      if (this.particles.length >= CONFETTI_MAX_PARTICLES) {
+        this.particles.shift();
+      }
       const angle = Math.random() * Math.PI * 2;
-      const velocity = 8 + Math.random() * 18;
+      const velocity = 360 + Math.random() * 820; // px/sec
       this.particles.push({
         x: originX,
         y: originY,
         vx: Math.cos(angle) * velocity,
-        vy: Math.sin(angle) * velocity - 6,
-        size: 6 + Math.random() * 10,
+        vy: Math.sin(angle) * velocity - 260,
+        size: 6 + Math.random() * 9,
         color: colors[Math.floor(Math.random() * colors.length)],
-        rotation: Math.random() * 360,
-        rotSpeed: (Math.random() - 0.5) * 14,
-        gravity: 0.35,
-        drag: 0.96,
+        rotation: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 12, // rad/sec
+        gravity: 980, // px/sec^2
+        dragPerSec: 0.14,
         life: 1.0,
-        decay: 0.008 + Math.random() * 0.012,
-        isStar: Math.random() > 0.7
+        decay: 0.45 + Math.random() * 0.65, // per sec
+        isDiamond: !isFluid && Math.random() > 0.72
       });
     }
 
-    if (!this.animationId) {
-      this.animate();
+    if (!this.animationId && !perfManager.isDocumentHidden()) {
+      this.lastTimestamp = performance.now();
+      this.animationId = requestAnimationFrame(this._boundAnimate);
     }
   }
 
-  animate() {
-    this.ctx.clearRect(0, 0, this.width, this.height);
+  animate(timestamp) {
+    if (perfManager.isDocumentHidden()) {
+      this.animationId = null;
+      return;
+    }
+
+    const dt = Math.min(0.05, Math.max(0.001, (timestamp - (this.lastTimestamp || timestamp)) / 1000));
+    this.lastTimestamp = timestamp;
+
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    const dragFactor = Math.pow(this.particles[0]?.dragPerSec || 0.14, dt);
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
-      p.vx *= p.drag;
-      p.vy *= p.drag;
-      p.vy += p.gravity;
-      p.x += p.vx;
-      p.y += p.vy;
-      p.rotation += p.rotSpeed;
-      p.life -= p.decay;
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rotation += p.rotSpeed * dt;
+      p.life -= p.decay * dt;
 
-      if (p.life <= 0 || p.y > this.height) {
+      if (p.life <= 0 || p.y > this.height + 20) {
         this.particles.splice(i, 1);
         continue;
       }
 
-      this.ctx.save();
-      this.ctx.translate(p.x, p.y);
-      this.ctx.rotate((p.rotation * Math.PI) / 180);
-      this.ctx.globalAlpha = Math.max(0, p.life);
-      this.ctx.fillStyle = p.color;
+      const cos = Math.cos(p.rotation);
+      const sin = Math.sin(p.rotation);
+      ctx.setTransform(cos, sin, -sin, cos, p.x, p.y);
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
 
-      if (p.isStar) {
-        // Draw 4-point sparkle star
-        const s = p.size;
-        this.ctx.beginPath();
-        this.ctx.moveTo(0, -s);
-        this.ctx.quadraticCurveTo(0, 0, s, 0);
-        this.ctx.quadraticCurveTo(0, 0, 0, s);
-        this.ctx.quadraticCurveTo(0, 0, -s, 0);
-        this.ctx.quadraticCurveTo(0, 0, 0, -s);
-        this.ctx.fill();
+      const s = p.size;
+      if (p.isDiamond) {
+        ctx.beginPath();
+        ctx.moveTo(0, -s);
+        ctx.lineTo(s * 0.55, 0);
+        ctx.lineTo(0, s);
+        ctx.lineTo(-s * 0.55, 0);
+        ctx.closePath();
+        ctx.fill();
       } else {
-        // Draw confetti rectangle ribbon
-        this.ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.6);
+        ctx.fillRect(-s * 0.5, -s * 0.3, s, s * 0.6);
       }
-
-      this.ctx.restore();
     }
 
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+
     if (this.particles.length > 0) {
-      this.animationId = requestAnimationFrame(() => this.animate());
+      this.animationId = requestAnimationFrame(this._boundAnimate);
     } else {
-      this.ctx.clearRect(0, 0, this.width, this.height);
       this.animationId = null;
+      ctx.clearRect(0, 0, this.width, this.height);
     }
   }
 }
 
-export const confetti = new ConfettiCannon();
+export const confetti = new ConfettiCannon('confetti-canvas');

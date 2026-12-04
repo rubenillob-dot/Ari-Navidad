@@ -1,17 +1,19 @@
 /**
- * Ari-Navidad Core Minigame Engine & Lifecycle Manager
+ * Ari-Navidad Core Minigame Engine & Lifecycle Manager (60 FPS Optimized)
  * ---------------------------------------------------------------------------
  * Guarantees smooth, zero-leak transitions across all 25 minigames:
- * - GameScope tracks & disposes every requestAnimationFrame, timeout, interval,
- *   DOM/window listener, ResizeObserver, and Twitch chat subscription.
- * - BaseMinigame provides the standard HTML5/Canvas/JS contract and HiDPI
- *   canvas helpers for every new minigame.
- * - GameHost mounts/unmounts any minigame inside #view-arcade-host alongside
- *   the reusable LiveChatPanel without ever covering the playable stage.
+ * - GameScope tracks & disposes every requestAnimationFrame (auto-pausing
+ *   when tab is hidden), timeout, interval, listener, ResizeObserver, and
+ *   Twitch chat subscription.
+ * - BaseMinigame provides adaptive HiDPI Canvas scaling (via perfManager),
+ *   rAF-coalesced resizing, and clean victory/chat-hit helpers.
+ * - GameHost mounts/unmounts any minigame inside #view-arcade-host, frees GPU
+ *   canvas buffers on exit, and triggers fast GPU stage-swap transitions.
  */
 
 import { audio } from './audio.js';
 import { confetti } from './confetti.js';
+import { perfManager } from './performance.js';
 import { twitchChat } from './twitch-chat.js';
 import { LiveChatPanel } from './live-chat-panel.js';
 
@@ -20,30 +22,55 @@ export class GameScope {
     this.label = label;
     this.disposed = false;
     this._rafs = new Set();
+    this._rafControllers = new Set();
     this._timeouts = new Set();
     this._intervals = new Set();
     this._listeners = [];
     this._chatUnsubs = [];
+    this._perfUnsubs = [];
     this._observers = [];
     this._cleanups = [];
+
+    // Auto-pause / auto-resume all managed rAF loops when browser tab hides/shows
+    const unsubVis = perfManager.onVisibilityChange((hidden) => {
+      if (this.disposed) return;
+      this._rafControllers.forEach((ctrl) => {
+        if (hidden) ctrl.pauseForVisibility();
+        else ctrl.resumeForVisibility();
+      });
+    });
+    this._perfUnsubs.push(unsubVis);
   }
 
   /**
-   * Starts a leak-safe requestAnimationFrame loop with clamped delta-time (seconds).
-   * Returns a stop() function.
+   * Starts a leak-safe, visibility-aware requestAnimationFrame loop with
+   * clamped delta-time (seconds). Returns a stop() function.
    */
-  raf(callback) {
+  raf(callback, options = {}) {
     if (this.disposed) return () => {};
     let active = true;
     let rafId = null;
     let lastTime = performance.now();
+    let lastRender = 0;
+    const minFrameMs = options.fpsCap && options.fpsCap < 58 ? (1000 / options.fpsCap) : 0;
 
     const step = (now) => {
-      if (!active || this.disposed) return;
+      if (!active || this.disposed || perfManager.isDocumentHidden()) {
+        rafId = null;
+        return;
+      }
       this._rafs.delete(rafId);
+      rafId = null;
+
+      if (minFrameMs > 0 && lastRender > 0 && (now - lastRender) < minFrameMs) {
+        rafId = requestAnimationFrame(step);
+        this._rafs.add(rafId);
+        return;
+      }
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+      lastRender = now;
 
       try {
         callback(dt, now);
@@ -51,17 +78,39 @@ export class GameScope {
         console.error(`[GameScope:${this.label}] rAF error:`, err);
       }
 
-      if (active && !this.disposed) {
+      if (active && !this.disposed && !perfManager.isDocumentHidden()) {
         rafId = requestAnimationFrame(step);
         this._rafs.add(rafId);
       }
     };
 
-    rafId = requestAnimationFrame(step);
-    this._rafs.add(rafId);
+    const ctrl = {
+      pauseForVisibility: () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          this._rafs.delete(rafId);
+          rafId = null;
+        }
+      },
+      resumeForVisibility: () => {
+        if (active && !this.disposed && rafId === null) {
+          lastTime = performance.now();
+          lastRender = 0;
+          rafId = requestAnimationFrame(step);
+          this._rafs.add(rafId);
+        }
+      }
+    };
+    this._rafControllers.add(ctrl);
+
+    if (!perfManager.isDocumentHidden()) {
+      rafId = requestAnimationFrame(step);
+      this._rafs.add(rafId);
+    }
 
     return () => {
       active = false;
+      this._rafControllers.delete(ctrl);
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         this._rafs.delete(rafId);
@@ -89,7 +138,7 @@ export class GameScope {
   setInterval(fn, intervalMs) {
     if (this.disposed) return null;
     const id = window.setInterval(() => {
-      if (!this.disposed) fn();
+      if (!this.disposed && !perfManager.isDocumentHidden()) fn();
     }, intervalMs);
     this._intervals.add(id);
     return id;
@@ -115,15 +164,23 @@ export class GameScope {
 
   observeResize(element, callback) {
     if (this.disposed || !element) return () => {};
-    if (typeof ResizeObserver !== 'undefined') {
-      const obs = new ResizeObserver((entries) => {
+    let pendingRaf = null;
+    const schedule = (entries) => {
+      if (pendingRaf !== null || this.disposed) return;
+      pendingRaf = requestAnimationFrame(() => {
+        pendingRaf = null;
         if (!this.disposed) callback(entries);
       });
+      this._rafs.add(pendingRaf);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const obs = new ResizeObserver((entries) => schedule(entries));
       obs.observe(element);
       this._observers.push(obs);
       return () => obs.disconnect();
     }
-    return this.on(window, 'resize', () => callback([]));
+    return this.on(window, 'resize', () => schedule([]), { passive: true });
   }
 
   onChatEvent(handler) {
@@ -162,6 +219,15 @@ export class GameScope {
     return unsub;
   }
 
+  onQualityChange(handler) {
+    if (this.disposed) return () => {};
+    const unsub = perfManager.onModeChange((mode) => {
+      if (!this.disposed) handler(mode);
+    });
+    this._perfUnsubs.push(unsub);
+    return unsub;
+  }
+
   addCleanup(fn) {
     if (typeof fn === 'function') {
       this._cleanups.push(fn);
@@ -183,6 +249,7 @@ export class GameScope {
     if (this.disposed) return;
     this.disposed = true;
 
+    this._rafControllers.clear();
     this._rafs.forEach((id) => cancelAnimationFrame(id));
     this._rafs.clear();
 
@@ -201,6 +268,11 @@ export class GameScope {
       try { unsub(); } catch (_) {}
     });
     this._chatUnsubs = [];
+
+    this._perfUnsubs.forEach((unsub) => {
+      try { unsub(); } catch (_) {}
+    });
+    this._perfUnsubs = [];
 
     this._observers.forEach((obs) => {
       try { obs.disconnect(); } catch (_) {}
@@ -227,6 +299,7 @@ export class BaseMinigame {
     this.chatPanel = context.chatPanel;
     this.audio = audio;
     this.confetti = confetti;
+    this.perf = perfManager;
     this.appState = context.appState;
     this.isMounted = false;
   }
@@ -245,7 +318,8 @@ export class BaseMinigame {
   }
 
   /**
-   * Creates a crisp HiDPI canvas that adapts cleanly to its wrapper element.
+   * Creates an adaptive HiDPI canvas synced with perfManager quality mode
+   * (dpr = 1 in Fluida mode, <= 1.5 in Alta mode) and coalesced ResizeObserver.
    */
   createResponsiveCanvas(wrapperEl, options = {}) {
     const minHeight = options.minHeight || 420;
@@ -253,14 +327,18 @@ export class BaseMinigame {
     canvas.className = options.className || 'arcade-game-canvas';
     wrapperEl.appendChild(canvas);
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', options.alpha === false ? { alpha: false } : undefined);
     const state = { width: 800, height: minHeight, dpr: 1 };
 
     const syncSize = () => {
       const rect = wrapperEl.getBoundingClientRect();
       const cssW = Math.max(320, Math.floor(rect.width || 800));
       const cssH = Math.max(minHeight, Math.floor(rect.height || minHeight));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = perfManager.getCanvasDpr();
+
+      if (state.width === cssW && state.height === cssH && state.dpr === dpr && canvas.width > 0) {
+        return;
+      }
 
       state.width = cssW;
       state.height = cssH;
@@ -270,7 +348,9 @@ export class BaseMinigame {
       canvas.height = Math.floor(cssH * dpr);
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
 
       if (typeof options.onResize === 'function') {
         options.onResize(state);
@@ -279,6 +359,13 @@ export class BaseMinigame {
 
     syncSize();
     this.scope.observeResize(wrapperEl, syncSize);
+    this.scope.onQualityChange(() => syncSize());
+
+    // Release GPU canvas backing buffer deterministically on dispose
+    this.scope.addCleanup(() => {
+      canvas.width = 0;
+      canvas.height = 0;
+    });
 
     return {
       canvas,
@@ -288,8 +375,8 @@ export class BaseMinigame {
     };
   }
 
-  startLoop(tickFn) {
-    return this.scope.raf(tickFn);
+  startLoop(tickFn, options = {}) {
+    return this.scope.raf(tickFn, options);
   }
 
   markChatHit(payloadOrMsgId, { matchedWords = [], tag = 'EN JUEGO', accent = 'cyan' } = {}) {
@@ -309,7 +396,7 @@ export class BaseMinigame {
       this.appState.spinsAvailable = (this.appState.spinsAvailable || 0) + 1;
       this.appState.hasWonMinigame = true;
     }
-    this.confetti.blast(150);
+    this.confetti.blast(140);
     this.audio.playVictoryFanfare();
     if (typeof this.context.onVictory === 'function') {
       this.context.onVictory({
@@ -324,10 +411,8 @@ export class BaseMinigame {
 }
 
 /**
- * Interactive Neon Canvas Stage used for catalog blueprint slots (Games 6-25)
- * before each individual game module is implemented. Lets the streamer verify
- * 60fps Canvas rendering, live Twitch word ingestion, keyword highlighting,
- * and zero-leak resource disposal immediately.
+ * Interactive 60 FPS Neon Canvas Stage for catalog blueprint slots (Games 6-25).
+ * Uses cached offscreen backdrop + zero shadowBlur + pre-measured orb labels.
  */
 export class ArchitecturePreviewMinigame extends BaseMinigame {
   mount() {
@@ -340,6 +425,7 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
     this._fpsFrames = 0;
     this._fpsTimer = 0;
     this.time = 0;
+    this._bgCacheCanvas = null;
 
     const keywords = this.meta.keywords || ['nieve', 'regalo', 'turbo', 'navidad'];
 
@@ -348,7 +434,7 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
         <div class="arcade-hud-strip">
           <div class="arcade-hud-chip">
             <span class="chip-label">ESTADO</span>
-            <span class="chip-val cyan">MOTOR LISTO · FASE BASE</span>
+            <span class="chip-val cyan">MOTOR 60 FPS · LISTO</span>
           </div>
           <div class="arcade-hud-chip">
             <span class="chip-label">PALABRAS RECIBIDAS</span>
@@ -387,11 +473,25 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
     this.resourcePillEl = this.container.querySelector('[data-role="resource-pill"]');
     const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
 
-    this.canvasCtrl = this.createResponsiveCanvas(wrap, { minHeight: 420 });
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 420,
+      alpha: false,
+      onResize: ({ width, height }) => this._rebuildBackgroundCache(width, height)
+    });
+
+    const { width, height } = this.canvasCtrl.getSize();
+    this._rebuildBackgroundCache(width, height);
+
+    this.scope.addCleanup(() => {
+      if (this._bgCacheCanvas) {
+        this._bgCacheCanvas.width = 0;
+        this._bgCacheCanvas.height = 0;
+        this._bgCacheCanvas = null;
+      }
+    });
 
     const keywordSet = new Set(keywords.map((w) => this.chat.normalizeWord(w)));
 
-    // Listen to EVERY clean chat message in real time
     this.scope.onChatEvent((payload) => {
       this.totalWords += payload.words.length;
       if (this.statWordsEl) this.statWordsEl.textContent = String(this.totalWords);
@@ -418,15 +518,59 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
       this._spawnWordOrb(payload.primaryWord, payload.displayName, payload.userColor, isKey);
     });
 
-    // Update diagnostics pill periodically via tracked timer
     this.scope.setInterval(() => {
       if (!this.resourcePillEl) return;
       const r = this.scope.getActiveResourceCounts();
-      this.resourcePillEl.textContent = `rAF: ${r.rafs} · Timers: ${r.intervals + r.timeouts} · ChatSubs: ${r.chatSubs}`;
+      const modeLabel = perfManager.isFluid() ? 'FLUIDA' : 'ALTA';
+      this.resourcePillEl.textContent = `${modeLabel} · rAF: ${r.rafs} · ChatSubs: ${r.chatSubs}`;
     }, 500);
 
-    // Start tracked 60fps Canvas loop
     this.startLoop((dt) => this._updateAndDraw(dt));
+  }
+
+  _rebuildBackgroundCache(width, height) {
+    const bg = this._bgCacheCanvas || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0e0524');
+    grad.addColorStop(0.55, '#1b0938');
+    grad.addColorStop(1, '#090314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Pre-bake static synthwave perspective horizon grid in a single batched stroke
+    const horizonY = height * 0.68;
+    g.strokeStyle = 'rgba(0, 240, 255, 0.14)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8;
+      const y = horizonY + t * t * (height - horizonY);
+      g.moveTo(0, y);
+      g.lineTo(width, y);
+    }
+    const cols = 12;
+    for (let i = -cols; i <= cols; i++) {
+      g.moveTo(width * 0.5 + i * 32, horizonY);
+      g.lineTo(width * 0.5 + i * 110, height);
+    }
+    g.stroke();
+
+    // Soft central radial ambient glow pre-baked
+    const radial = g.createRadialGradient(width * 0.5, height * 0.36, 10, width * 0.5, height * 0.36, 135);
+    radial.addColorStop(0, 'rgba(255, 0, 127, 0.28)');
+    radial.addColorStop(0.6, 'rgba(0, 240, 255, 0.1)');
+    radial.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = radial;
+    g.beginPath();
+    g.arc(width * 0.5, height * 0.36, 135, 0, Math.PI * 2);
+    g.fill();
+
+    this._bgCacheCanvas = bg;
   }
 
   reset() {
@@ -441,25 +585,37 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
 
   _spawnWordOrb(word, author, color, isKey) {
     const { width, height } = this.canvasCtrl.getSize();
+    const { ctx } = this.canvasCtrl;
     const x = 90 + Math.random() * Math.max(80, width - 180);
     const y = height - 44;
+    const upper = word.toUpperCase();
+
+    // Measure text ONCE on spawn (zero measureText per frame)
+    let boxW = 96;
+    if (ctx) {
+      ctx.font = `700 ${isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
+      boxW = Math.max(76, ctx.measureText(upper).width + 28);
+    }
 
     this.wordOrbs.push({
-      word: word.toUpperCase(),
+      word: upper,
       author,
       color: isKey ? '#ffe600' : (color || '#00f0ff'),
       isKey,
       x,
       y,
+      boxW,
+      boxH: isKey ? 36 : 30,
       vx: (Math.random() - 0.5) * 48,
       vy: -(75 + Math.random() * 55),
       alpha: 1,
-      scale: isKey ? 1.18 : 1,
-      life: 3.4
+      life: 3.2
     });
 
-    const burstCount = isKey ? 22 : 10;
+    const maxParticles = Math.round(140 * perfManager.getParticleScale());
+    const burstCount = Math.max(4, Math.round((isKey ? 20 : 9) * perfManager.getParticleScale()));
     for (let i = 0; i < burstCount; i++) {
+      if (this.particles.length >= maxParticles) this.particles.shift();
       const ang = Math.random() * Math.PI * 2;
       const spd = 40 + Math.random() * (isKey ? 150 : 90);
       this.particles.push({
@@ -467,14 +623,15 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        r: isKey ? 2.5 + Math.random() * 3 : 1.5 + Math.random() * 2,
+        r: isKey ? 2.4 + Math.random() * 2.8 : 1.5 + Math.random() * 2,
         color: isKey ? (i % 2 === 0 ? '#ffe600' : '#ff007f') : '#00f0ff',
-        life: 0.7 + Math.random() * 0.5,
-        maxLife: 1.2
+        life: 0.65 + Math.random() * 0.45,
+        maxLife: 1.1
       });
     }
 
-    if (this.wordOrbs.length > 32) {
+    const maxOrbs = perfManager.isFluid() ? 18 : 30;
+    if (this.wordOrbs.length > maxOrbs) {
       this.wordOrbs.shift();
     }
   }
@@ -492,68 +649,34 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
 
     const { ctx } = this.canvasCtrl;
     const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
 
-    // Vicefest Neon Winter Gradient Background
-    const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, '#0e0524');
-    grad.addColorStop(0.55, '#1b0938');
-    grad.addColorStop(1, '#090314');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
-
-    // Subtle synthwave perspective horizon grid
-    const horizonY = height * 0.68;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.14)';
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8;
-      const y = horizonY + t * t * (height - horizonY);
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
+    // 1. Blit pre-baked static background + grid in a single drawImage call
+    if (this._bgCacheCanvas) {
+      ctx.drawImage(this._bgCacheCanvas, 0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#0e0524';
+      ctx.fillRect(0, 0, width, height);
     }
-    const cols = 12;
-    for (let i = -cols; i <= cols; i++) {
-      const topX = width / 2 + i * 32;
-      const botX = width / 2 + i * 110;
-      ctx.beginPath();
-      ctx.moveTo(topX, horizonY);
-      ctx.lineTo(botX, height);
-      ctx.stroke();
-    }
-    ctx.restore();
 
-    // Central glowing emblem for this game blueprint
-    const centerY = height * 0.36 + Math.sin(this.time * 2.2) * 6;
-    ctx.save();
-    const radial = ctx.createRadialGradient(width / 2, centerY, 10, width / 2, centerY, 125);
-    radial.addColorStop(0, 'rgba(255, 0, 127, 0.28)');
-    radial.addColorStop(0.6, 'rgba(0, 240, 255, 0.1)');
-    radial.addColorStop(1, 'transparent');
-    ctx.fillStyle = radial;
-    ctx.beginPath();
-    ctx.arc(width / 2, centerY, 125, 0, Math.PI * 2);
-    ctx.fill();
-
+    // 2. Central emblem (zero shadowBlur)
+    const centerY = height * 0.36 + Math.sin(this.time * 2.2) * 5;
     ctx.textAlign = 'center';
-    ctx.font = '56px sans-serif';
-    ctx.fillText(this.meta.icon || '🎮', width / 2, centerY + 12);
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = '54px sans-serif';
+    ctx.fillText(this.meta.icon || '🎮', width * 0.5, centerY + 12);
 
     ctx.font = '700 22px "Luckiest Guy", sans-serif';
+    ctx.fillStyle = '#090314';
+    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width * 0.5 + 2, centerY + 58);
     ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = 'rgba(255, 0, 127, 0.75)';
-    ctx.shadowBlur = 14;
-    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width / 2, centerY + 56);
+    ctx.fillText(`JUEGO #${String(this.meta.number).padStart(2, '0')} · ${this.meta.title.toUpperCase()}`, width * 0.5, centerY + 56);
 
-    ctx.shadowBlur = 0;
     ctx.font = '600 13px "Montserrat", sans-serif';
     ctx.fillStyle = '#bfefff';
-    ctx.fillText('Escribe palabras normales en el Chat en Vivo o activa el Simulador para probar el flujo en tiempo real', width / 2, centerY + 80);
-    ctx.restore();
+    ctx.fillText('Escribe palabras normales en el Chat en Vivo o activa el Simulador para probar el flujo en tiempo real', width * 0.5, centerY + 80);
 
-    // Particles
+    // 3. Particles (zero save/restore)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -564,16 +687,16 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.vy += 120 * dt;
-      ctx.save();
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
 
-    // Floating Word Orbs from Twitch chat
+    // 4. Floating Word Orbs (pre-measured widths, zero save/restore)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     for (let i = this.wordOrbs.length - 1; i >= 0; i--) {
       const o = this.wordOrbs[i];
       o.life -= dt;
@@ -584,40 +707,32 @@ export class ArchitecturePreviewMinigame extends BaseMinigame {
       o.x += o.vx * dt;
       o.y += o.vy * dt;
       o.vy *= 0.985;
-      o.alpha = Math.min(1, o.life / 0.8);
+      ctx.globalAlpha = Math.min(1, o.life / 0.8);
 
-      ctx.save();
-      ctx.globalAlpha = o.alpha;
-      ctx.font = `700 ${o.isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
-      const textW = ctx.measureText(o.word).width;
-      const padX = 14;
-      const boxW = Math.max(76, textW + padX * 2);
-      const boxH = o.isKey ? 36 : 30;
-
-      ctx.fillStyle = o.isKey ? 'rgba(255, 0, 127, 0.85)' : 'rgba(12, 6, 28, 0.86)';
+      ctx.fillStyle = o.isKey ? 'rgba(255, 0, 127, 0.86)' : 'rgba(12, 6, 28, 0.88)';
       ctx.strokeStyle = o.color;
-      ctx.lineWidth = o.isKey ? 2.5 : 1.5;
+      ctx.lineWidth = o.isKey ? 2.4 : 1.5;
       ctx.beginPath();
-      ctx.roundRect(o.x - boxW / 2, o.y - boxH / 2, boxW, boxH, 10);
+      ctx.roundRect(o.x - o.boxW * 0.5, o.y - o.boxH * 0.5, o.boxW, o.boxH, 10);
       ctx.fill();
       ctx.stroke();
 
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${o.isKey ? 20 : 16}px "Luckiest Guy", sans-serif`;
       ctx.fillStyle = '#ffffff';
       ctx.fillText(o.word, o.x, o.y + 1);
 
       ctx.font = '700 11px "Rajdhani", sans-serif';
       ctx.fillStyle = o.color;
-      ctx.fillText(o.author, o.x, o.y - boxH / 2 - 9);
-      ctx.restore();
+      ctx.fillText(o.author, o.x, o.y - o.boxH * 0.5 - 9);
     }
+
+    ctx.globalAlpha = 1;
   }
 }
 
 /**
  * Unified Host View Controller for Games 6-25 inside #view-arcade-host.
- * Ensures clean mount/unmount transitions with zero memory or rAF leaks.
+ * Ensures clean mount/unmount transitions with zero memory, GPU, or rAF leaks.
  */
 export class GameHost {
   constructor(options = {}) {
@@ -627,6 +742,7 @@ export class GameHost {
     this.currentInstance = null;
     this.currentScope = null;
     this.currentChatPanel = null;
+    this._swapToggle = false;
 
     this.hostViewEl = null;
     this.tagEl = null;
@@ -685,7 +801,7 @@ export class GameHost {
 
   /**
    * Atomically tears down the active minigame, its GameScope (rAFs, timers, listeners),
-   * its LiveChatPanel, and resets active audio/chat round state.
+   * GPU canvas backing stores, its LiveChatPanel, and resets active audio/chat state.
    */
   unmountCurrent() {
     if (this.currentInstance) {
@@ -713,6 +829,11 @@ export class GameHost {
     audio.stopMelody();
 
     if (this.stageMountEl) {
+      // Explicitly free any GPU canvas buffers before clearing DOM
+      this.stageMountEl.querySelectorAll('canvas').forEach((c) => {
+        c.width = 0;
+        c.height = 0;
+      });
       this.stageMountEl.innerHTML = '';
     }
     if (this.chatMountEl) {
@@ -726,9 +847,10 @@ export class GameHost {
   }
 
   /**
-   * Mounts a catalog game cleanly inside #view-arcade-host.
+   * Mounts a catalog game cleanly inside #view-arcade-host with optional
+   * GPU stage-swap animation when jumping directly between games.
    */
-  mountGame(meta, GameClass = null) {
+  mountGame(meta, GameClass = null, options = {}) {
     if (!this.hostViewEl) this.initDOM();
     if (!this.stageMountEl || !this.chatMountEl) return;
 
@@ -766,7 +888,18 @@ export class GameHost {
       }
     }
 
-    // 3. Mount reusable LiveChatPanel on the side dock (never covering game stage)
+    // 3. Trigger fast zero-reflow GPU stage swap animation when stepping Prev/Next
+    if (this.layoutEl && (options.direction === 'next' || options.direction === 'prev')) {
+      this._swapToggle = !this._swapToggle;
+      const suffix = this._swapToggle ? 'a' : 'b';
+      this.layoutEl.classList.remove(
+        'stage-swap-next-a', 'stage-swap-next-b',
+        'stage-swap-prev-a', 'stage-swap-prev-b'
+      );
+      this.layoutEl.classList.add(`stage-swap-${options.direction}-${suffix}`);
+    }
+
+    // 4. Mount reusable LiveChatPanel on the side dock (never covering game stage)
     this.currentChatPanel = new LiveChatPanel(this.chatMountEl, {
       gameTitle: meta.title,
       chatHint: meta.chatHint || `Escribe palabras normales: ${(meta.keywords || []).slice(0, 4).join(', ')}`,
@@ -779,7 +912,7 @@ export class GameHost {
       }
     }).mount();
 
-    // 4. Create isolated GameScope and instantiate game class (or interactive preview stage)
+    // 5. Create isolated GameScope and instantiate game class (or interactive preview stage)
     this.currentScope = new GameScope(meta.id);
     const ResolvedClass = GameClass || ArchitecturePreviewMinigame;
     const context = {

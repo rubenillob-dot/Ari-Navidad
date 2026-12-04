@@ -838,3 +838,364 @@
     flex: 1 1 100%;
   }
 }
+
+/* ==========================================================================
+   5. HEADER QUALITY SELECTOR (ALTA / FLUIDA) & CHAT ACTIVITY PULSE FX
+   ========================================================================== */
+
+.quality-toggle-btn {
+  background: rgba(8, 3, 18, 0.72);
+  border: 2px solid rgba(0, 240, 255, 0.55);
+  border-radius: 10px;
+  color: #fff;
+  padding: 7px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-hud);
+  font-size: 0.82rem;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  box-shadow: 0 3px 0 #000;
+  transition: transform 0.14s ease, border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.quality-toggle-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--fn-yellow);
+  background: rgba(0, 240, 255, 0.16);
+}
+
+.quality-toggle-btn:active {
+  transform: translateY(1px);
+}
+
+.quality-toggle-btn .quality-mode-pill {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--gta-pink), var(--gta-purple));
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.quality-toggle-btn.mode-fluid {
+  border-color: var(--xmas-green);
+}
+
+.quality-toggle-btn.mode-fluid .quality-mode-pill {
+  background: linear-gradient(90deg, #00e676, #00c4ff);
+  color: #032010;
+}
+
+/* Header Chat Activity Ripple & Pulse (100% GPU transform + opacity) */
+.hud-pill-chat {
+  position: relative;
+  overflow: visible;
+  --chat-pulse-color: #00f0ff;
+}
+
+.hud-pill-chat::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 2px solid var(--chat-pulse-color);
+  box-shadow: 0 0 14px var(--chat-pulse-color);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.hud-pill-chat[data-accent="gold"] { --chat-pulse-color: #ffe600; }
+.hud-pill-chat[data-accent="pink"] { --chat-pulse-color: #ff007f; }
+.hud-pill-chat[data-accent="cyan"] { --chat-pulse-color: #00f0ff; }
+
+.hud-pill-chat.pill-pulse-a::after {
+  animation: chatPillGlowA var(--fx-chat-pulse-ms, 260ms) ease-out;
+}
+.hud-pill-chat.pill-pulse-b::after {
+  animation: chatPillGlowB var(--fx-chat-pulse-ms, 260ms) ease-out;
+}
+
+@keyframes chatPillGlowA {
+  0% { opacity: 0; transform: scale3d(0.98, 0.98, 1); }
+  35% { opacity: 0.92; transform: scale3d(1.02, 1.04, 1); }
+  100% { opacity: 0; transform: scale3d(1, 1, 1); }
+}
+
+@keyframes chatPillGlowB {
+  0% { opacity: 0; transform: scale3d(0.98, 0.98, 1); }
+  35% { opacity: 0.92; transform: scale3d(1.02, 1.04, 1); }
+  100% { opacity: 0; transform: scale3d(1, 1, 1); }
+}
+
+.twitch-dot-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+}
+
+.twitch-ws-ripple {
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 2px solid var(--chat-pulse-color);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.twitch-ws-ripple.ripple-a {
+  animation: chatDotRippleA 320ms ease-out;
+}
+.twitch-ws-ripple.ripple-b {
+  animation: chatDotRippleB 320ms ease-out;
+}
+
+@keyframes chatDotRippleA {
+  0% { opacity: 0.88; transform: scale3d(1, 1, 1); }
+  100% { opacity: 0; transform: scale3d(2.5, 2.5, 1); }
+}
+@keyframes chatDotRippleB {
+  0% { opacity: 0.88; transform: scale3d(1, 1, 1); }
+  100% { opacity: 0; transform: scale3d(2.5, 2.5, 1); }
+}
+
+.chat-activity-badge {
+  font-size: 0.82rem;
+  color: var(--chat-pulse-color);
+  opacity: 0.45;
+  display: inline-block;
+  transform: scale3d(0.88, 0.88, 1);
+}
+
+.chat-activity-badge.spark-a {
+  animation: chatSparkPopA 220ms ease-out;
+}
+.chat-activity-badge.spark-b {
+  animation: chatSparkPopB 220ms ease-out;
+}
+
+@keyframes chatSparkPopA {
+  0% { opacity: 0.5; transform: scale3d(0.85, 0.85, 1); }
+  45% { opacity: 1; transform: scale3d(1.3, 1.3, 1); }
+  100% { opacity: 0.5; transform: scale3d(0.9, 0.9, 1); }
+}
+@keyframes chatSparkPopB {
+  0% { opacity: 0.5; transform: scale3d(0.85, 0.85, 1); }
+  45% { opacity: 1; transform: scale3d(1.3, 1.3, 1); }
+  100% { opacity: 0.5; transform: scale3d(0.9, 0.9, 1); }
+}
+
+/* ==========================================================================
+   6. LIVE CHAT PANEL NEON RIM, ZERO-REFLOW CHIPS & STAGE-SWAP TRANSITIONS
+   ========================================================================== */
+
+.lcp-neon-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 6;
+  border: 2px solid var(--lcp-rim-color, var(--gta-cyan));
+  box-shadow: inset 0 0 18px var(--lcp-rim-glow, rgba(0, 240, 255, 0.36));
+  opacity: 0;
+}
+
+.lcp-neon-rim[data-accent="cyan"] {
+  --lcp-rim-color: #00f0ff;
+  --lcp-rim-glow: rgba(0, 240, 255, 0.38);
+}
+.lcp-neon-rim[data-accent="gold"] {
+  --lcp-rim-color: #ffe600;
+  --lcp-rim-glow: rgba(255, 230, 0, 0.42);
+}
+.lcp-neon-rim[data-accent="pink"] {
+  --lcp-rim-color: #ff007f;
+  --lcp-rim-glow: rgba(255, 0, 127, 0.42);
+}
+
+.lcp-neon-rim.rim-flash-a {
+  animation: lcpRimFlashA var(--fx-chat-pulse-ms, 260ms) ease-out;
+}
+.lcp-neon-rim.rim-flash-b {
+  animation: lcpRimFlashB var(--fx-chat-pulse-ms, 260ms) ease-out;
+}
+
+@keyframes lcpRimFlashA {
+  0% { opacity: 0; }
+  30% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+@keyframes lcpRimFlashB {
+  0% { opacity: 0; }
+  30% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+/* Zero-reflow A/B keyword chip & counter micro-pulses */
+.lcp-keyword-chip.kw-pulse-a {
+  animation: lcpChipPopA 220ms ease-out;
+}
+.lcp-keyword-chip.kw-pulse-b {
+  animation: lcpChipPopB 220ms ease-out;
+}
+
+@keyframes lcpChipPopA {
+  0% { transform: scale3d(1, 1, 1); }
+  45% { transform: scale3d(1.1, 1.1, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes lcpChipPopB {
+  0% { transform: scale3d(1, 1, 1); }
+  45% { transform: scale3d(1.1, 1.1, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+.lcp-msg-counter.counter-bump-a {
+  animation: lcpCounterBumpA 180ms ease-out;
+}
+.lcp-msg-counter.counter-bump-b {
+  animation: lcpCounterBumpB 180ms ease-out;
+}
+
+@keyframes lcpCounterBumpA {
+  0% { transform: scale3d(1, 1, 1); }
+  50% { transform: scale3d(1.12, 1.12, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+@keyframes lcpCounterBumpB {
+  0% { transform: scale3d(1, 1, 1); }
+  50% { transform: scale3d(1.12, 1.12, 1); }
+  100% { transform: scale3d(1, 1, 1); }
+}
+
+/* Fast GPU stage-swap transitions when stepping Prev/Next across Games 06-25 */
+.arcade-stage-layout.stage-swap-next-a {
+  animation: arcadeSwapNextA var(--fx-stage-swap-ms, 180ms) var(--fx-ease-out);
+}
+.arcade-stage-layout.stage-swap-next-b {
+  animation: arcadeSwapNextB var(--fx-stage-swap-ms, 180ms) var(--fx-ease-out);
+}
+.arcade-stage-layout.stage-swap-prev-a {
+  animation: arcadeSwapPrevA var(--fx-stage-swap-ms, 180ms) var(--fx-ease-out);
+}
+.arcade-stage-layout.stage-swap-prev-b {
+  animation: arcadeSwapPrevB var(--fx-stage-swap-ms, 180ms) var(--fx-ease-out);
+}
+
+@keyframes arcadeSwapNextA {
+  from { opacity: 0.2; transform: translate3d(16px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes arcadeSwapNextB {
+  from { opacity: 0.2; transform: translate3d(16px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes arcadeSwapPrevA {
+  from { opacity: 0.2; transform: translate3d(-16px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes arcadeSwapPrevB {
+  from { opacity: 0.2; transform: translate3d(-16px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* Paint / layout isolation for smoother scrolling & zero bleed */
+.game-card,
+.lcp-feed,
+.arcade-canvas-stage {
+  contain: layout style paint;
+}
+
+/* ==========================================================================
+   7. QUALITY MODE OVERRIDES: FLUIDA (60 FPS LOCK) & ACTIVE-GAME PAUSING
+   ========================================================================== */
+
+/* Pause background drift while inside an active Canvas arcade game */
+body[data-active-view="arcade-host"] .bg-cabin-scene,
+body[data-active-view="arcade-host"] .hearth-fire-glow,
+body[data-active-view="arcade-host"] .xmas-tree-glow,
+body[data-active-view="arcade-host"] .shooting-star {
+  animation-play-state: paused;
+}
+
+/* MODO FLUIDA: disables expensive blur/backdrop-filter and idle animations */
+html[data-quality="fluid"] .bg-cabin-scene {
+  animation: none !important;
+  filter: none !important;
+  transform: scale3d(1.01, 1.01, 1);
+}
+
+html[data-quality="fluid"] .hearth-fire-glow,
+html[data-quality="fluid"] .xmas-tree-glow {
+  animation: none !important;
+  mix-blend-mode: normal;
+  opacity: 0.42;
+}
+
+html[data-quality="fluid"] .sky-window-stars {
+  display: none !important;
+}
+
+html[data-quality="fluid"] .stream-header,
+html[data-quality="fluid"] .game-card,
+html[data-quality="fluid"] .twitch-rules-banner,
+html[data-quality="fluid"] .creator-code-ribbon,
+html[data-quality="fluid"] .lobby-footer-banner,
+html[data-quality="fluid"] .live-votos-feed,
+html[data-quality="fluid"] .modal-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-quality="fluid"] .stream-header {
+  background: rgba(9, 3, 20, 0.98);
+}
+
+html[data-quality="fluid"] .fairy-bulb {
+  animation-name: fairyBulbCoreFluid;
+}
+
+html[data-quality="fluid"] .fairy-bulb::after {
+  animation: none !important;
+  opacity: 0.4;
+  transform: translate3d(-50%, -50%, 0) scale3d(0.88, 0.88, 1);
+}
+
+html[data-quality="fluid"] .has-snow-cap::before,
+html[data-quality="fluid"] .has-snow-cap::after {
+  animation: none !important;
+  opacity: 1;
+  transform: none;
+}
+
+html[data-quality="fluid"] .card-candy-border,
+html[data-quality="fluid"] .rules-candy-strip,
+html[data-quality="fluid"] .spinning-record,
+html[data-quality="fluid"] .hud-pill.highlight {
+  animation: none !important;
+}
+
+html[data-quality="fluid"] .twitch-msg-item {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-cabin-scene,
+  .hearth-fire-glow,
+  .xmas-tree-glow,
+  .shooting-star,
+  .fairy-bulb,
+  .fairy-bulb::after,
+  .has-snow-cap::before,
+  .has-snow-cap::after,
+  .twitch-msg-item {
+    animation: none !important;
+  }
+}
+

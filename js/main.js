@@ -6,6 +6,7 @@
 
 import { router } from './modules/router.js';
 import { audio } from './modules/audio.js';
+import { perfManager } from './modules/performance.js';
 import { SnowSystem } from './modules/snow.js';
 import { MinigameSongGuesser } from './modules/minigame1.js';
 import { MinigameKaraoke } from './modules/minigame2.js';
@@ -100,8 +101,10 @@ function initApp() {
   btnClaimChat = document.getElementById('btn-claim-chat');
   btnPrizeDone = document.getElementById('btn-prize-done');
 
-  // 1. Initialize Snow particles on canvas
-  new SnowSystem('snow-canvas');
+  // 1. Initialize GPU-optimized Snow & Chat Sparkle Canvas System
+  const snowSystem = new SnowSystem('snow-canvas');
+  window.ariSnow = snowSystem;
+  window.ariPerf = perfManager;
 
   // 2. Initialize Roulette with App State
   const roulette = new ChristmasRoulette(appState, (prize, isDemo) => {
@@ -206,6 +209,106 @@ function initApp() {
       roulette.drawWheel(roulette.currentRotation);
       roulette.updateControlsState();
     }
+  });
+
+  // Quality / Animations Mode Toggle (Alta vs Fluida 60 FPS)
+  const qualityToggleBtn = document.getElementById('quality-toggle');
+  const qualityIcon = document.getElementById('quality-icon');
+  const qualityText = document.getElementById('quality-text');
+
+  const syncQualityButtonUI = (mode) => {
+    const isFluid = mode === 'fluid';
+    if (qualityToggleBtn) {
+      qualityToggleBtn.classList.toggle('mode-fluid', isFluid);
+      qualityToggleBtn.setAttribute('aria-pressed', isFluid ? 'true' : 'false');
+    }
+    if (qualityIcon) qualityIcon.textContent = isFluid ? '⚡' : '✨';
+    if (qualityText) qualityText.textContent = isFluid ? 'Fluida' : 'Alta';
+  };
+
+  syncQualityButtonUI(perfManager.getMode());
+  perfManager.onModeChange((mode) => {
+    syncQualityButtonUI(mode);
+    try {
+      window.dispatchEvent(new CustomEvent('ari:quality-change', { detail: { mode } }));
+    } catch (_) {}
+  });
+
+  window.ariSetQualityMode = (mode) => {
+    perfManager.setMode(mode);
+  };
+
+  if (qualityToggleBtn) {
+    qualityToggleBtn.onclick = (e) => {
+      e.preventDefault();
+      audio.playClick();
+      const next = perfManager.toggleMode();
+      if (next === 'fluid') {
+        showToast('⚡ Modo Fluido activado: 60 FPS máximos para directo y minijuegos', '⚡');
+      } else {
+        showToast('✨ Modo Calidad Alta activado: nieve, luces y brillos Vicefest', '✨');
+      }
+    };
+  }
+
+  // Global Zero-Reflow Chat Activity Visual Feedback (Header Pill + Snow Canvas Sparks)
+  const chatPillEl = document.getElementById('twitch-ws-pill');
+  const chatRippleEl = document.getElementById('twitch-ws-ripple');
+  const chatActivityBadge = document.getElementById('twitch-chat-activity-badge');
+  let cachedPillOrigin = null;
+  let lastHeaderChatPulse = 0;
+  let headerPulseToggle = false;
+  let pillResizeTimer = null;
+
+  const updatePillOrigin = () => {
+    if (!chatPillEl || !chatPillEl.getBoundingClientRect) return;
+    const rect = chatPillEl.getBoundingClientRect();
+    if (rect.width > 0) {
+      cachedPillOrigin = {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5
+      };
+    }
+  };
+
+  updatePillOrigin();
+  window.addEventListener('resize', () => {
+    clearTimeout(pillResizeTimer);
+    pillResizeTimer = setTimeout(updatePillOrigin, 150);
+  }, { passive: true });
+
+  const triggerGlobalChatFeedback = (accent = 'cyan', sparkCount = 2) => {
+    const now = performance.now();
+    const minInterval = perfManager.isFluid() ? 260 : 150;
+    if (now - lastHeaderChatPulse < minInterval) return;
+    lastHeaderChatPulse = now;
+    headerPulseToggle = !headerPulseToggle;
+
+    if (chatPillEl) {
+      chatPillEl.dataset.accent = accent;
+      chatPillEl.classList.remove('pill-pulse-a', 'pill-pulse-b');
+      chatPillEl.classList.add(headerPulseToggle ? 'pill-pulse-a' : 'pill-pulse-b');
+    }
+    if (chatRippleEl) {
+      chatRippleEl.classList.remove('ripple-a', 'ripple-b');
+      chatRippleEl.classList.add(headerPulseToggle ? 'ripple-a' : 'ripple-b');
+    }
+    if (chatActivityBadge) {
+      chatActivityBadge.classList.remove('spark-a', 'spark-b');
+      chatActivityBadge.classList.add(headerPulseToggle ? 'spark-a' : 'spark-b');
+    }
+    if (snowSystem) {
+      snowSystem.spawnChatSpark({ accent, count: sparkCount, origin: cachedPillOrigin });
+    }
+  };
+
+  twitchChat.onChatEvent((payload) => {
+    const isHit = payload.matchedWords && payload.matchedWords.length > 0;
+    triggerGlobalChatFeedback(isHit ? 'gold' : 'cyan', isHit ? 4 : 2);
+  });
+
+  twitchChat.onWordHighlight(({ accent }) => {
+    triggerGlobalChatFeedback(accent || 'gold', 4);
   });
 
   // Audio Control Button Setup
@@ -323,7 +426,7 @@ function initApp() {
   }
 
   // Open any of the 25 catalog minigames with deterministic teardown & mounting
-  const openCatalogGame = (numOrId) => {
+  const openCatalogGame = (numOrId, options = {}) => {
     const meta = typeof numOrId === 'number' || /^\d+$/.test(String(numOrId))
       ? gameRegistry.getByNumber(Number(numOrId))
       : gameRegistry.getById(String(numOrId));
@@ -342,7 +445,7 @@ function initApp() {
     audio.playClick();
     router.navigateTo('arcade-host');
     const GameClass = gameRegistry.getGameClass(meta.id);
-    gameHost.mountGame(meta, GameClass);
+    gameHost.mountGame(meta, GameClass, options);
   };
 
   // Global direct access bridges (all 25 games)
@@ -361,7 +464,7 @@ function initApp() {
       e.preventDefault();
       const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
       const prevNum = curNum <= 1 ? 25 : curNum - 1;
-      openCatalogGame(prevNum);
+      openCatalogGame(prevNum, { direction: 'prev' });
     };
   }
   if (btnNextArcade) {
@@ -369,7 +472,7 @@ function initApp() {
       e.preventDefault();
       const curNum = gameHost.currentMeta ? gameHost.currentMeta.number : 6;
       const nextNum = curNum >= 25 ? 1 : curNum + 1;
-      openCatalogGame(nextNum);
+      openCatalogGame(nextNum, { direction: 'next' });
     };
   }
 
@@ -416,6 +519,7 @@ function initApp() {
         return;
       }
 
+      const frag = document.createDocumentFragment();
       games.forEach((g) => {
         const card = document.createElement('article');
         const btnClass = g.accent === 'pink'
@@ -454,8 +558,9 @@ function initApp() {
             openCatalogGame(g.id);
           };
         }
-        gridEl.appendChild(card);
+        frag.appendChild(card);
       });
+      gridEl.appendChild(frag);
     };
 
     if (filtersEl) {
@@ -478,9 +583,13 @@ function initApp() {
     }
 
     if (searchInput) {
+      let searchDebounce = null;
       searchInput.addEventListener('input', () => {
-        searchQuery = searchInput.value;
-        renderGrid();
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => {
+          searchQuery = searchInput.value;
+          renderGrid();
+        }, 120);
       });
     }
 
@@ -529,10 +638,6 @@ function initApp() {
     if (audio && audio.playClick) audio.playClick();
     if (router) {
       router.navigateTo(viewKey);
-    }
-    if (viewKey === 'roulette' && window.ariRoulette) {
-      window.ariRoulette.drawWheel(window.ariRoulette.currentRotation || 0);
-      window.ariRoulette.updateControlsState();
     }
     if (viewKey === 'lobby') {
       document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('modal-show'));

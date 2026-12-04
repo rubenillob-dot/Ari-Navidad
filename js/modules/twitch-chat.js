@@ -13,6 +13,7 @@
  */
 
 import { audio } from './audio.js';
+import { perfManager } from './performance.js';
 
 const TWITCH_STOP_WORDS = new Set([
   'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas',
@@ -560,28 +561,30 @@ export class TwitchChatBridge {
       }
     });
 
-    // Emit individual normalized word events (frequency-enriched)
-    for (const word of payload.words) {
-      const wordEvent = {
-        word,
-        isKeyword: payload.keywords.includes(word),
-        count: this.wordCounts.get(word) || 1,
-        displayName: payload.displayName,
-        userKey: payload.userKey,
-        userColor: payload.userColor,
-        timestamp: payload.timestamp,
-        messageId: payload.id,
-        source: payload.source,
-        payload
-      };
+    // Emit individual normalized word events only when subscribers exist
+    if (this._wordListeners.size > 0) {
+      for (const word of payload.words) {
+        const wordEvent = {
+          word,
+          isKeyword: payload.keywords.includes(word),
+          count: this.wordCounts.get(word) || 1,
+          displayName: payload.displayName,
+          userKey: payload.userKey,
+          userColor: payload.userColor,
+          timestamp: payload.timestamp,
+          messageId: payload.id,
+          source: payload.source,
+          payload
+        };
 
-      this._wordListeners.forEach((cb) => {
-        try {
-          cb(wordEvent);
-        } catch (err) {
-          console.warn('Twitch onWord listener error:', err);
-        }
-      });
+        this._wordListeners.forEach((cb) => {
+          try {
+            cb(wordEvent);
+          } catch (err) {
+            console.warn('Twitch onWord listener error:', err);
+          }
+        });
+      }
     }
 
     return payload;
@@ -614,6 +617,14 @@ export class TwitchChatBridge {
 
     if (this.recentWords.length > this.config.maxRecentWords) {
       this.recentWords.splice(0, this.recentWords.length - this.config.maxRecentWords);
+    }
+
+    // Bound lastWordByUser map to avoid unbounded growth in long streams
+    if (this.lastWordByUser.has(payload.userKey)) {
+      this.lastWordByUser.delete(payload.userKey);
+    } else if (this.lastWordByUser.size >= 600) {
+      const oldestKey = this.lastWordByUser.keys().next().value;
+      if (oldestKey !== undefined) this.lastWordByUser.delete(oldestKey);
     }
 
     this.lastWordByUser.set(payload.userKey, {
@@ -697,16 +708,22 @@ export class TwitchChatBridge {
       record.gameAccent = accent;
     }
 
-    // Also update any legacy message node matching this ID
-    document.querySelectorAll(`.twitch-msg-item[data-msg-id="${messageId}"]`).forEach((el) => {
-      el.classList.add('msg-game-hit', `hit-${accent}`);
-      if (tag && !el.querySelector('.twitch-msg-game-tag')) {
-        const badge = document.createElement('span');
-        badge.className = `twitch-msg-game-tag tag-${accent}`;
-        badge.textContent = tag;
-        el.appendChild(badge);
+    // Only touch legacy DOM if a legacy minigame 1-5 view is active
+    const activeView = perfManager.activeView;
+    if (activeView && activeView.startsWith('minigame')) {
+      const idx = activeView.replace('minigame', '');
+      const feed = document.getElementById(`m${idx}-twitch-chat-feed`);
+      const el = feed ? feed.querySelector(`.twitch-msg-item[data-msg-id="${messageId}"]`) : null;
+      if (el) {
+        el.classList.add('msg-game-hit', `hit-${accent}`);
+        if (tag && !el.querySelector('.twitch-msg-game-tag')) {
+          const badge = document.createElement('span');
+          badge.className = `twitch-msg-game-tag tag-${accent}`;
+          badge.textContent = tag;
+          el.appendChild(badge);
+        }
       }
-    });
+    }
 
     this._highlightListeners.forEach((cb) => {
       try {
@@ -782,40 +799,73 @@ export class TwitchChatBridge {
       this.messagesHistory.shift();
     }
 
-    const safeName = this.escapeHtml(displayName);
-    const formattedContent = isSystem
-      ? this.escapeHtml(text)
-      : this.formatHighlightedText(text, matchedWords);
-
-    // Update legacy containers inside Minigames 1-5 (skipping LiveChatPanel-managed feeds)
-    const containers = document.querySelectorAll('.twitch-live-messages-container:not([data-managed-panel="true"])');
-    containers.forEach((c) => {
-      const el = document.createElement('div');
-      const hasGameHit = matchedWords && matchedWords.length > 0;
-      el.className = `twitch-msg-item ${isCorrect ? 'msg-correct' : ''} ${isSystem ? 'msg-system' : ''} ${hasGameHit ? 'msg-game-hit' : ''}`;
-      el.dataset.msgId = msgId;
-
-      const sourceIcon = isCorrect ? '⭐' : (isSystem ? '🔔' : (source === 'simulation' ? '🤖' : '💬'));
-      el.innerHTML = `
-        <span class="twitch-msg-time">${timeStr}</span>
-        <span class="twitch-msg-badge">${sourceIcon}</span>
-        <span class="twitch-msg-author" style="color: ${this.escapeHtml(userColor)}">${safeName}:</span>
-        <span class="twitch-msg-content">${formattedContent}</span>
-        ${isCorrect && speed !== null ? `<span class="twitch-msg-speed">⚡ ${speed}s (+1 pto)</span>` : ''}
-        ${gameTag ? `<span class="twitch-msg-game-tag tag-${gameAccent}">${this.escapeHtml(gameTag)}</span>` : ''}
-      `;
-      c.appendChild(el);
-      c.scrollTop = c.scrollHeight;
-      while (c.children.length > 60) {
-        c.removeChild(c.firstChild);
-      }
-    });
-
-    document.querySelectorAll('.twitch-msg-counter').forEach((b) => {
-      b.textContent = `${this.messageCount} msgs`;
-    });
+    // Only enqueue DOM update for the CURRENTLY VISIBLE legacy minigame view (eliminates 5x hidden layout thrashing)
+    const activeView = perfManager.activeView;
+    if (activeView && activeView.startsWith('minigame')) {
+      this._enqueueLegacyDOMMessage(msgObj, activeView);
+    }
 
     return msgObj;
+  }
+
+  _enqueueLegacyDOMMessage(msgObj, viewKey) {
+    if (!this._legacyQueue) this._legacyQueue = [];
+    this._legacyQueue.push({ msgObj, viewKey });
+    if (this._legacyFlushScheduled) return;
+    this._legacyFlushScheduled = true;
+
+    const flush = () => {
+      this._legacyFlushScheduled = false;
+      const items = this._legacyQueue.splice(0);
+      if (items.length === 0) return;
+
+      const idx = perfManager.activeView.replace('minigame', '');
+      const container = document.getElementById(`m${idx}-twitch-chat-feed`);
+      const counter = document.getElementById(`m${idx}-msg-counter`);
+      if (!container) return;
+
+      const frag = document.createDocumentFragment();
+      for (const { msgObj: m } of items) {
+        const el = document.createElement('div');
+        const hasGameHit = m.matchedWords && m.matchedWords.length > 0;
+        el.className = `twitch-msg-item ${m.isCorrect ? 'msg-correct' : ''} ${m.isSystem ? 'msg-system' : ''} ${hasGameHit ? 'msg-game-hit' : ''}`;
+        el.dataset.msgId = m.id;
+
+        const safeName = this.escapeHtml(m.displayName);
+        const formattedContent = m.isSystem
+          ? this.escapeHtml(m.text)
+          : this.formatHighlightedText(m.text, m.matchedWords);
+        const sourceIcon = m.isCorrect ? '⭐' : (m.isSystem ? '🔔' : (m.source === 'simulation' ? '🤖' : '💬'));
+
+        el.innerHTML = `
+          <span class="twitch-msg-time">${m.timeStr}</span>
+          <span class="twitch-msg-badge">${sourceIcon}</span>
+          <span class="twitch-msg-author" style="color: ${this.escapeHtml(m.userColor)}">${safeName}:</span>
+          <span class="twitch-msg-content">${formattedContent}</span>
+          ${m.isCorrect && m.speed !== null ? `<span class="twitch-msg-speed">⚡ ${m.speed}s (+1 pto)</span>` : ''}
+          ${m.gameTag ? `<span class="twitch-msg-game-tag tag-${m.gameAccent}">${this.escapeHtml(m.gameTag)}</span>` : ''}
+        `;
+        frag.appendChild(el);
+      }
+
+      container.appendChild(frag);
+      const maxLegacy = perfManager.isFluid() ? 35 : 55;
+      while (container.children.length > maxLegacy) {
+        container.removeChild(container.firstChild);
+      }
+      container.scrollTop = container.scrollHeight;
+
+      if (counter) {
+        counter.textContent = `${this.messageCount} msgs`;
+      }
+    };
+
+    const batchMs = perfManager.getChatBatchIntervalMs();
+    if (batchMs > 0) {
+      setTimeout(flush, batchMs);
+    } else {
+      requestAnimationFrame(flush);
+    }
   }
 
   // =========================================================================
@@ -1025,8 +1075,11 @@ export class TwitchChatBridge {
     }
 
     this.currentVoterBox.classList.remove('voter-box-show', 'voter-box-popin');
-    void this.currentVoterBox.offsetWidth;
-    this.currentVoterBox.classList.add('voter-box-show', 'voter-box-popin');
+    requestAnimationFrame(() => {
+      if (this.currentVoterBox) {
+        this.currentVoterBox.classList.add('voter-box-show', 'voter-box-popin');
+      }
+    });
 
     clearTimeout(this.voterBoxTimeout);
     this.voterBoxTimeout = setTimeout(() => {

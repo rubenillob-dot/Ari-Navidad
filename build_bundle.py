@@ -9,6 +9,7 @@ def natural_sort_key(path):
 
 
 core_modules = [
+    ('js/modules/performance.js', 'js/modules/performance.js'),
     ('js/modules/snow.js', 'js/modules/snow.js'),
     ('js/modules/confetti.js', 'js/modules/confetti.js'),
     ('js/modules/audio.js', 'js/modules/audio.js'),

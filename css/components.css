@@ -18,6 +18,7 @@
   align-items: center;
   pointer-events: none;
   z-index: 101;
+  contain: layout style;
 }
 
 .fairy-wire {
@@ -30,12 +31,17 @@
 }
 
 .fairy-bulb {
+  --bulb-color: #ff1744;
+  --bulb-glow: rgba(255, 23, 68, 0.75);
   width: 11px;
   height: 16px;
   border-radius: 50% 50% 45% 45%;
   position: relative;
   z-index: 2;
-  box-shadow: 0 0 6px currentColor;
+  background: var(--bulb-color);
+  color: var(--bulb-color);
+  animation: fairyBulbCore var(--fx-bulb-duration, 2.2s) infinite ease-in-out;
+  animation-delay: var(--bulb-delay, 0s);
 }
 
 .fairy-bulb::before {
@@ -49,35 +55,34 @@
   border-radius: 2px 2px 0 0;
 }
 
-.bulb-red {
-  background: #ff1744;
-  color: #ff1744;
-  animation: fairyLightGlow1 1.6s infinite ease-in-out;
+/* Pre-softened radial glow halo (100% GPU compositor, zero drop-shadow/blur) */
+.fairy-bulb::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 55%;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--bulb-glow) 0%, transparent 68%);
+  transform: translate3d(-50%, -50%, 0) scale3d(0.72, 0.72, 1);
+  opacity: 0.16;
+  animation: fairyBulbHalo var(--fx-bulb-duration, 2.2s) infinite ease-in-out;
+  animation-delay: var(--bulb-delay, 0s);
 }
 
-.bulb-green {
-  background: #00e676;
-  color: #00e676;
-  animation: fairyLightGlow2 1.8s infinite ease-in-out;
-}
+.bulb-red   { --bulb-color: #ff1744; --bulb-glow: rgba(255, 23, 68, 0.78); }
+.bulb-green { --bulb-color: #00e676; --bulb-glow: rgba(0, 230, 118, 0.75); }
+.bulb-gold  { --bulb-color: #ffd700; --bulb-glow: rgba(255, 215, 0, 0.78); }
+.bulb-cyan  { --bulb-color: #00f0ff; --bulb-glow: rgba(0, 240, 255, 0.80); }
+.bulb-pink  { --bulb-color: #ff007f; --bulb-glow: rgba(255, 0, 127, 0.78); }
 
-.bulb-gold {
-  background: #ffd700;
-  color: #ffd700;
-  animation: fairyLightGlow3 2s infinite ease-in-out;
-}
-
-.bulb-cyan {
-  background: #00f0ff;
-  color: #00f0ff;
-  animation: fairyLightGlow4 1.5s infinite ease-in-out;
-}
-
-.bulb-pink {
-  background: #ff007f;
-  color: #ff007f;
-  animation: fairyLightGlow5 1.7s infinite ease-in-out;
-}
+.fairy-bulb:nth-child(5n+1) { --bulb-delay: 0s; }
+.fairy-bulb:nth-child(5n+2) { --bulb-delay: -0.44s; }
+.fairy-bulb:nth-child(5n+3) { --bulb-delay: -0.88s; }
+.fairy-bulb:nth-child(5n+4) { --bulb-delay: -1.32s; }
+.fairy-bulb:nth-child(5n+5) { --bulb-delay: -1.76s; }
 
 /* --------------------------------------------------------------------------
    2. Section Headers & Comic Banners

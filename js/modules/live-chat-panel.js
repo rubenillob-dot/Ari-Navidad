@@ -1,20 +1,21 @@
 /**
- * Ari-Navidad Reusable Live Chat UI Component (LiveChatPanel)
+ * Ari-Navidad Reusable Live Chat UI Component (LiveChatPanel - 60 FPS Optimized)
  * ---------------------------------------------------------------------------
  * Adaptive side/dock Twitch live chat panel mounted inside minigames without
  * ever covering the playable game canvas/stage.
  *
- * Features:
- * - Real-time message feed from #imarixu (plain text only; no ! or / commands).
- * - Live neon highlighting of words actively entering the game.
- * - Clickable active game keyword chips with live frequency badges.
- * - Real-time WebSocket connection status indicator + manual reconnect.
- * - Local test input + Auto-Simulation toggle & burst generator for offline
- *   or low-traffic testing.
- * - Deterministic .destroy() cleanup (zero leaked listeners/timers).
+ * Performance & Festive FX:
+ * - Batched DOM insertion via DocumentFragment (rAF coalesced in Alta mode,
+ *   95ms interval in Fluida mode) -> zero layout thrashing under chat bursts.
+ * - Zero forced synchronous reflows (uses twin A/B GPU keyframes + cooldowns).
+ * - Dedicated .lcp-neon-rim overlay (avoids .has-snow-cap::before/::after
+ *   collision) flashing cyan/gold/pink when chat words enter the game.
+ * - Cached keyword chip DOM map + deduplicated hit counters per messageId.
+ * - Deterministic .destroy() cleanup (zero leaked listeners/timers/rAFs).
  */
 
 import { audio } from './audio.js';
+import { perfManager } from './performance.js';
 import { twitchChat } from './twitch-chat.js';
 
 export class LiveChatPanel {
@@ -26,7 +27,7 @@ export class LiveChatPanel {
       keywords: Array.isArray(options.keywords) ? options.keywords : [],
       simPhrases: Array.isArray(options.simPhrases) ? options.simPhrases : [],
       simIntervalMs: options.simIntervalMs || 1350,
-      maxVisibleMessages: options.maxVisibleMessages || 65,
+      maxVisibleMessages: options.maxVisibleMessages || 55,
       defaultUser: options.defaultUser || 'Tú (Streamer)',
       onCollapseChange: typeof options.onCollapseChange === 'function' ? options.onCollapseChange : null
     };
@@ -34,12 +35,27 @@ export class LiveChatPanel {
     this._unsubs = [];
     this._domCleanups = [];
     this._keywordHits = new Map();
+    this._keywordChipNodes = new Map(); // normWord -> { chip, badge, toggle, lastPulse }
+    this._countedMsgWords = new Set();  // deduplicate messageId::word
     this._msgElements = new Map();
+
+    // Batched DOM queue
+    this._pendingMsgs = [];
+    this._flushRafId = null;
+    this._flushTimerId = null;
+
+    // Zero-reflow A/B pulse cooldowns
+    this._lastRimPulse = 0;
+    this._rimToggle = false;
+    this._lastCounterPulse = 0;
+    this._counterToggle = false;
+
     this._isDestroyed = false;
     this._isCollapsed = false;
     this._userScrolledUp = false;
 
     this.rootEl = null;
+    this.neonRimEl = null;
     this.feedEl = null;
     this.keywordsWrapEl = null;
     this.statusDotEl = null;
@@ -58,7 +74,6 @@ export class LiveChatPanel {
     this._isDestroyed = false;
     this.container.innerHTML = '';
 
-    // Configure active watch words & simulation context on the central engine
     twitchChat.setActiveWatchWords(this.options.keywords);
     twitchChat.setSimulationContext({
       words: this.options.keywords,
@@ -68,6 +83,7 @@ export class LiveChatPanel {
     this.rootEl = document.createElement('aside');
     this.rootEl.className = 'live-chat-panel has-snow-cap';
     this.rootEl.innerHTML = `
+      <div class="lcp-neon-rim" data-role="neon-rim" aria-hidden="true"></div>
       <div class="lcp-header">
         <div class="lcp-brand">
           <span class="lcp-twitch-icon">🟣</span>
@@ -144,8 +160,8 @@ export class LiveChatPanel {
 
     this.container.appendChild(this.rootEl);
 
-    // Cache panel references
     const q = (role) => this.rootEl.querySelector(`[data-role="${role}"]`);
+    this.neonRimEl = q('neon-rim');
     this.feedEl = q('feed');
     this.keywordsWrapEl = q('keywords-list');
     this.keywordsSectionEl = q('keywords-section');
@@ -171,10 +187,6 @@ export class LiveChatPanel {
     return this;
   }
 
-  /**
-   * Dynamically updates the watched keywords & hint while a minigame progresses
-   * (e.g. changing round targets or directional words).
-   */
   setGameContext({ chatHint, keywords, simPhrases } = {}) {
     if (this._isDestroyed) return;
     if (typeof chatHint === 'string') {
@@ -185,6 +197,7 @@ export class LiveChatPanel {
     if (Array.isArray(keywords)) {
       this.options.keywords = keywords;
       this._keywordHits.clear();
+      this._countedMsgWords.clear();
       twitchChat.setActiveWatchWords(keywords);
       this._renderKeywords();
     }
@@ -199,6 +212,7 @@ export class LiveChatPanel {
 
   _renderKeywords() {
     if (!this.keywordsWrapEl || !this.keywordsSectionEl) return;
+    this._keywordChipNodes.clear();
     const list = this.options.keywords;
     if (!list || list.length === 0) {
       this.keywordsSectionEl.style.display = 'none';
@@ -208,6 +222,7 @@ export class LiveChatPanel {
     this.keywordsSectionEl.style.display = 'flex';
     this.keywordsWrapEl.innerHTML = '';
 
+    const frag = document.createDocumentFragment();
     list.slice(0, 12).forEach((word) => {
       const norm = twitchChat.normalizePhrase(word);
       const count = this._keywordHits.get(norm) || 0;
@@ -218,8 +233,11 @@ export class LiveChatPanel {
       chip.title = `Enviar "${word}" como prueba local`;
       chip.innerHTML = `
         <span class="lcp-kw-word">${twitchChat.escapeHtml(word)}</span>
-        <span class="lcp-kw-count" data-kw-count="${norm}">${count}</span>
+        <span class="lcp-kw-count">${count}</span>
       `;
+      const badge = chip.querySelector('.lcp-kw-count');
+      this._keywordChipNodes.set(norm, { chip, badge, toggle: false, lastPulse: 0 });
+
       this._on(chip, 'click', () => {
         audio.playClick();
         const user = this.userInputEl?.value.trim() || this.options.defaultUser;
@@ -230,26 +248,63 @@ export class LiveChatPanel {
           source: 'local'
         });
       });
-      this.keywordsWrapEl.appendChild(chip);
+      frag.appendChild(chip);
     });
+    this.keywordsWrapEl.appendChild(frag);
   }
 
-  _bumpKeywordChip(word) {
-    if (!this.keywordsWrapEl || !word) return;
+  _bumpKeywordChip(word, messageId = null) {
+    if (!word) return;
     const norm = twitchChat.normalizePhrase(word);
+    if (messageId) {
+      const dedupeKey = `${messageId}::${norm}`;
+      if (this._countedMsgWords.has(dedupeKey)) return;
+      this._countedMsgWords.add(dedupeKey);
+      if (this._countedMsgWords.size > 300) {
+        const first = this._countedMsgWords.values().next().value;
+        this._countedMsgWords.delete(first);
+      }
+    }
+
     const next = (this._keywordHits.get(norm) || 0) + 1;
     this._keywordHits.set(norm, next);
 
-    const badge = this.keywordsWrapEl.querySelector(`[data-kw-count="${norm}"]`);
-    if (badge) {
-      badge.textContent = String(next);
-      const chip = badge.closest('.lcp-keyword-chip');
-      if (chip) {
-        chip.classList.remove('kw-pulse');
-        void chip.offsetWidth;
-        chip.classList.add('kw-pulse');
-      }
+    const entry = this._keywordChipNodes.get(norm);
+    if (!entry) return;
+    if (entry.badge) entry.badge.textContent = String(next);
+
+    // Zero-reflow A/B twin animation with cooldown
+    const now = performance.now();
+    if (!perfManager.isFluid() && now - entry.lastPulse >= 200) {
+      entry.lastPulse = now;
+      entry.toggle = !entry.toggle;
+      entry.chip.classList.remove('kw-pulse-a', 'kw-pulse-b');
+      entry.chip.classList.add(entry.toggle ? 'kw-pulse-a' : 'kw-pulse-b');
     }
+  }
+
+  _triggerNeonRimPulse(accent = 'cyan') {
+    if (!this.neonRimEl || this._isCollapsed) return;
+    const now = performance.now();
+    const cooldown = perfManager.isFluid() ? 280 : 170;
+    if (now - this._lastRimPulse < cooldown) return;
+    this._lastRimPulse = now;
+    this._rimToggle = !this._rimToggle;
+
+    this.neonRimEl.dataset.accent = accent;
+    this.neonRimEl.classList.remove('rim-flash-a', 'rim-flash-b');
+    this.neonRimEl.classList.add(this._rimToggle ? 'rim-flash-a' : 'rim-flash-b');
+  }
+
+  _bumpCounterPulse() {
+    if (!this.counterEl) return;
+    this.counterEl.textContent = `${twitchChat.messageCount} msgs`;
+    const now = performance.now();
+    if (perfManager.isFluid() || now - this._lastCounterPulse < 180) return;
+    this._lastCounterPulse = now;
+    this._counterToggle = !this._counterToggle;
+    this.counterEl.classList.remove('counter-bump-a', 'counter-bump-b');
+    this.counterEl.classList.add(this._counterToggle ? 'counter-bump-a' : 'counter-bump-b');
   }
 
   _hydrateHistory() {
@@ -258,18 +313,19 @@ export class LiveChatPanel {
     this._msgElements.clear();
 
     const recent = twitchChat.getRecentMessages(18);
+    const frag = document.createDocumentFragment();
     if (recent.length === 0) {
-      this._appendMessageNode({
+      frag.appendChild(this._createMessageNode({
         id: 'lcp_welcome',
         displayName: 'Ari Navidad',
         text: `Canal #${twitchChat.channel} listo. Las palabras del chat aparecerán aquí en vivo.`,
         isSystem: true,
         timeStr: this._nowTimeStr()
-      });
-      return;
+      }));
+    } else {
+      recent.forEach((msg) => frag.appendChild(this._createMessageNode(msg)));
     }
-
-    recent.forEach((msg) => this._appendMessageNode(msg));
+    this.feedEl.appendChild(frag);
     this._scrollToBottom(true);
   }
 
@@ -287,7 +343,6 @@ export class LiveChatPanel {
       const raw = this.msgInputEl.value.trim();
       if (!raw) return;
 
-      // Enforce CRITICAL RULE in local test input too
       if (twitchChat.isCommandMessage(raw)) {
         this._showCommandWarning();
         this.msgInputEl.value = '';
@@ -399,7 +454,7 @@ export class LiveChatPanel {
         if (this.scrollBottomBtnEl) {
           this.scrollBottomBtnEl.style.display = this._userScrolledUp ? 'inline-flex' : 'none';
         }
-      });
+      }, { passive: true });
     }
 
     if (this.scrollBottomBtnEl) {
@@ -414,7 +469,8 @@ export class LiveChatPanel {
     this._unsubs.push(
       twitchChat.onChatEvent((payload) => {
         if (this._isDestroyed) return;
-        const msgObj = {
+        const hasKeywords = payload.matchedWords && payload.matchedWords.length > 0;
+        this._enqueueMessage({
           id: payload.id,
           displayName: payload.displayName,
           text: payload.rawText,
@@ -422,13 +478,13 @@ export class LiveChatPanel {
           source: payload.source,
           matchedWords: payload.matchedWords || [],
           timeStr: this._nowTimeStr()
-        };
-        this._appendMessageNode(msgObj);
-        if (payload.matchedWords && payload.matchedWords.length > 0) {
-          payload.matchedWords.forEach((w) => this._bumpKeywordChip(w));
-        }
-        if (this.counterEl) {
-          this.counterEl.textContent = `${twitchChat.messageCount} msgs`;
+        });
+
+        if (hasKeywords) {
+          payload.matchedWords.forEach((w) => this._bumpKeywordChip(w, payload.id));
+          this._triggerNeonRimPulse('gold');
+        } else {
+          this._triggerNeonRimPulse('cyan');
         }
       })
     );
@@ -438,8 +494,9 @@ export class LiveChatPanel {
         if (this._isDestroyed) return;
         this._applyHighlightToMessage(messageId, matchedWords, tag, accent);
         if (matchedWords && matchedWords.length > 0) {
-          matchedWords.forEach((w) => this._bumpKeywordChip(w));
+          matchedWords.forEach((w) => this._bumpKeywordChip(w, messageId));
         }
+        this._triggerNeonRimPulse(accent || 'gold');
       })
     );
 
@@ -458,9 +515,56 @@ export class LiveChatPanel {
     );
   }
 
-  _appendMessageNode(msg) {
-    if (!this.feedEl) return;
+  _enqueueMessage(msg) {
+    this._pendingMsgs.push(msg);
+    if (this._flushRafId !== null || this._flushTimerId !== null) return;
 
+    const batchMs = perfManager.getChatBatchIntervalMs();
+    if (batchMs > 0) {
+      this._flushTimerId = setTimeout(() => {
+        this._flushTimerId = null;
+        this._flushPendingMessages();
+      }, batchMs);
+    } else {
+      this._flushRafId = requestAnimationFrame(() => {
+        this._flushRafId = null;
+        this._flushPendingMessages();
+      });
+    }
+  }
+
+  _flushPendingMessages() {
+    if (this._isDestroyed || !this.feedEl || this._pendingMsgs.length === 0) return;
+
+    const batch = this._pendingMsgs.splice(0);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < batch.length; i++) {
+      frag.appendChild(this._createMessageNode(batch[i]));
+    }
+    this.feedEl.appendChild(frag);
+
+    const maxVisible = perfManager.isFluid()
+      ? Math.min(35, this.options.maxVisibleMessages)
+      : this.options.maxVisibleMessages;
+
+    while (this.feedEl.children.length > maxVisible) {
+      const oldest = this.feedEl.firstElementChild;
+      if (oldest && oldest.dataset.msgId) {
+        this._msgElements.delete(oldest.dataset.msgId);
+      }
+      if (oldest) this.feedEl.removeChild(oldest);
+    }
+
+    this._bumpCounterPulse();
+
+    if (!this._userScrolledUp) {
+      this._scrollToBottom(false);
+    } else if (this.scrollBottomBtnEl) {
+      this.scrollBottomBtnEl.style.display = 'inline-flex';
+    }
+  }
+
+  _createMessageNode(msg) {
     const el = document.createElement('div');
     const hasMatch = msg.matchedWords && msg.matchedWords.length > 0;
     el.className = [
@@ -476,6 +580,7 @@ export class LiveChatPanel {
     if (msg.id) {
       el.dataset.msgId = msg.id;
       el.dataset.rawText = msg.text || '';
+      this._msgElements.set(msg.id, el);
     }
 
     const badgeIcon = msg.isSystem
@@ -494,27 +599,19 @@ export class LiveChatPanel {
       ${msg.gameTag ? `<span class="twitch-msg-game-tag tag-${twitchChat.escapeHtml(msg.gameAccent || 'cyan')}">${twitchChat.escapeHtml(msg.gameTag)}</span>` : ''}
     `;
 
-    this.feedEl.appendChild(el);
-    if (msg.id) {
-      this._msgElements.set(msg.id, el);
-    }
-
-    while (this.feedEl.children.length > this.options.maxVisibleMessages) {
-      const oldest = this.feedEl.firstElementChild;
-      if (oldest && oldest.dataset.msgId) {
-        this._msgElements.delete(oldest.dataset.msgId);
-      }
-      if (oldest) this.feedEl.removeChild(oldest);
-    }
-
-    if (!this._userScrolledUp) {
-      this._scrollToBottom(false);
-    } else if (this.scrollBottomBtnEl) {
-      this.scrollBottomBtnEl.style.display = 'inline-flex';
-    }
+    return el;
   }
 
   _applyHighlightToMessage(messageId, matchedWords = [], tag = '', accent = 'cyan') {
+    // Update pending queued message if not yet flushed to DOM (zero double-repaint!)
+    const pending = this._pendingMsgs.find((m) => m.id === messageId);
+    if (pending) {
+      pending.matchedWords = [...new Set([...(pending.matchedWords || []), ...matchedWords])];
+      pending.gameTag = tag;
+      pending.gameAccent = accent;
+      return;
+    }
+
     const el = this._msgElements.get(messageId);
     if (!el) return;
 
@@ -578,24 +675,18 @@ export class LiveChatPanel {
   }
 
   _showCommandWarning() {
-    if (this.cmdWarningEl) {
-      this.cmdWarningEl.style.display = 'block';
-    }
+    if (this.cmdWarningEl) this.cmdWarningEl.style.display = 'block';
   }
 
   _hideCommandWarning() {
-    if (this.cmdWarningEl) {
-      this.cmdWarningEl.style.display = 'none';
-    }
+    if (this.cmdWarningEl) this.cmdWarningEl.style.display = 'none';
   }
 
   _scrollToBottom(force) {
     if (!this.feedEl) return;
-    if (force) {
-      this.feedEl.scrollTop = this.feedEl.scrollHeight;
-      if (this.scrollBottomBtnEl) this.scrollBottomBtnEl.style.display = 'none';
-    } else {
-      this.feedEl.scrollTop = this.feedEl.scrollHeight;
+    this.feedEl.scrollTop = this.feedEl.scrollHeight;
+    if (force && this.scrollBottomBtnEl) {
+      this.scrollBottomBtnEl.style.display = 'none';
     }
   }
 
@@ -614,6 +705,16 @@ export class LiveChatPanel {
     if (this._isDestroyed) return;
     this._isDestroyed = true;
 
+    if (this._flushRafId !== null) {
+      cancelAnimationFrame(this._flushRafId);
+      this._flushRafId = null;
+    }
+    if (this._flushTimerId !== null) {
+      clearTimeout(this._flushTimerId);
+      this._flushTimerId = null;
+    }
+    this._pendingMsgs = [];
+
     this._unsubs.forEach((unsub) => {
       try { unsub(); } catch (_) {}
     });
@@ -626,6 +727,8 @@ export class LiveChatPanel {
 
     this._msgElements.clear();
     this._keywordHits.clear();
+    this._keywordChipNodes.clear();
+    this._countedMsgWords.clear();
     twitchChat.clearActiveWatchWords();
     twitchChat.clearSimulationContext();
 
@@ -633,16 +736,27 @@ export class LiveChatPanel {
       this.container.innerHTML = '';
     }
     this.rootEl = null;
+    this.neonRimEl = null;
   }
 }
 
 /**
  * Enhances the existing static Twitch chat docks inside Minigames 1-5
- * with an Auto-Simulation toggle & status dot sync without breaking existing IDs.
+ * with an Auto-Simulation toggle, status dot sync, and zero-reflow neon rim pulse.
  */
 export function enhanceLegacyChatPanels() {
+  const legacyRims = [];
   for (let i = 1; i <= 5; i++) {
     const simBtn = document.getElementById(`m${i}-btn-dock-sim`);
+    const sidebar = document.getElementById(`m${i}-right-sidebar`);
+    if (sidebar && !sidebar.querySelector('.lcp-neon-rim')) {
+      const rim = document.createElement('div');
+      rim.className = 'lcp-neon-rim';
+      rim.setAttribute('aria-hidden', 'true');
+      sidebar.appendChild(rim);
+      legacyRims.push({ idx: i, rim, toggle: false, lastPulse: 0 });
+    }
+
     if (!simBtn || simBtn.dataset.enhanced === 'true') continue;
     simBtn.dataset.enhanced = 'true';
 
@@ -670,5 +784,24 @@ export function enhanceLegacyChatPanels() {
       if (txt) txt.textContent = active ? 'Auto-Simulación: ON' : 'Auto-Simulación: OFF';
     });
   }
+
+  // Pulse ONLY the active legacy sidebar rim when chat messages arrive
+  if (legacyRims.length > 0) {
+    twitchChat.onChatEvent((payload) => {
+      const view = perfManager.activeView;
+      if (!view || !view.startsWith('minigame')) return;
+      const idx = Number(view.replace('minigame', ''));
+      const entry = legacyRims.find((r) => r.idx === idx);
+      if (!entry) return;
+      const now = performance.now();
+      if (now - entry.lastPulse < 200) return;
+      entry.lastPulse = now;
+      entry.toggle = !entry.toggle;
+      entry.rim.dataset.accent = payload.matchedWords?.length ? 'gold' : 'cyan';
+      entry.rim.classList.remove('rim-flash-a', 'rim-flash-b');
+      entry.rim.classList.add(entry.toggle ? 'rim-flash-a' : 'rim-flash-b');
+    });
+  }
+
   twitchChat.syncStatusUI();
 }
