@@ -3679,7 +3679,9 @@ class BaseMinigame {
       this.appState.hasWonMinigame = true;
     }
     this.confetti.blast(140);
-    this.audio.playVictoryFanfare();
+    if (this.audio && typeof this.audio.playWinFanfare === 'function') {
+      this.audio.playWinFanfare();
+    }
     if (typeof this.context.onVictory === 'function') {
       this.context.onVictory({
         gameName: this.meta.title,
@@ -8724,6 +8726,3396 @@ class MinigameTwitchShowdown {
 
 
 // ==========================================
+// MODULE: js/modules/games/game01-cancion.js
+// ==========================================
+/**
+ * Minijuego 01: Adivina la Canción Navideña (Chat-Powered Edition)
+ * ---------------------------------------------------------------------------
+ * Basado en las 20 canciones oficiales de canciones_navidad.txt + Web Audio synth.
+ * - El chat de #imarixu escribe palabras normales (sin comandos ! ni /):
+ *   * Palabras del título o artista -> desbloquean esas letras (+30 pts).
+ *   * Palabras pista temáticas -> revelan una letra oculta (+15 pts).
+ *   * Título completo o alias -> acierto instantáneo (+100 pts + bonus rapidez).
+ * - Visualizador Canvas 60 FPS (vinilo neón + ecualizador + notas del chat),
+ *   marcador en vivo, reglas visibles, reinicio rápido y salida limpia al Lobby.
+ */
+
+
+
+
+
+const G01_SONGS = [
+  {
+    melodyId: 'jingle_bells',
+    title: 'Jingle Bells',
+    artist: 'James Pierpont',
+    hint: 'Cascabeles y trineo por la nieve',
+    aliases: ['jingle bells', 'navidad dulce navidad', 'cascabeles'],
+    clues: ['cascabeles', 'trineo', 'nieve', 'campanas', 'caballo', 'navidad']
+  },
+  {
+    melodyId: 'all_i_want',
+    title: 'All I Want for Christmas Is You',
+    artist: 'Mariah Carey',
+    hint: 'El gran himno pop navideño de Mariah Carey',
+    aliases: ['all i want for christmas is you', 'all i want for christmas', 'all i want'],
+    clues: ['mariah', 'carey', 'regalos', 'pop', 'amor', 'diva', 'navidad']
+  },
+  {
+    melodyId: 'feliz_navidad',
+    title: 'Feliz Navidad',
+    artist: 'Jose Feliciano',
+    hint: 'Clásico bilingüe que desea próspero año y felicidad',
+    aliases: ['feliz navidad', 'prospero ano y felicidad'],
+    clues: ['feliciano', 'prospero', 'felicidad', 'ano', 'guitarra', 'fiesta']
+  },
+  {
+    melodyId: 'campana',
+    title: 'Campana sobre Campana',
+    artist: 'Villancico Tradicional',
+    hint: 'Asómate a la ventana y verás al Niño en la cuna',
+    aliases: ['campana sobre campana', 'campana'],
+    clues: ['ventana', 'belen', 'cuna', 'angeles', 'campanas', 'tradicional']
+  },
+  {
+    melodyId: 'noche_de_paz',
+    title: 'Noche de Paz',
+    artist: 'Franz Xaver Gruber',
+    hint: 'La balada más serena de Nochebuena (Silent Night)',
+    aliases: ['noche de paz', 'silent night', 'noche de amor'],
+    clues: ['paz', 'amor', 'silencio', 'estrellas', 'noche', 'balada', 'nochebuena']
+  },
+  {
+    melodyId: 'peces_rio',
+    title: 'Los Peces en el Rio',
+    artist: 'Manolo Escobar',
+    hint: 'Beben y vuelven a beber para ver a Dios nacer',
+    aliases: ['los peces en el rio', 'peces en el rio', 'peces'],
+    clues: ['peces', 'agua', 'beber', 'virgen', 'peinando', 'rio', 'manolo']
+  },
+  {
+    melodyId: 'merry_christmas',
+    title: 'We Wish You a Merry Christmas',
+    artist: 'Tradicional Ingles',
+    hint: 'Saludo festivo inglés deseando feliz año nuevo',
+    aliases: ['we wish you a merry christmas', 'merry christmas'],
+    clues: ['deseo', 'ingles', 'coro', 'ano', 'nuevo', 'saludo', 'pudding']
+  },
+  {
+    melodyId: 'burrito',
+    title: 'Mi Burrito Sabanero',
+    artist: 'Hugo Blanco / Juanes',
+    hint: 'Tuki tuki tuki tuki, voy camino de Belén',
+    aliases: ['mi burrito sabanero', 'el burrito de belen', 'burrito sabanero'],
+    clues: ['tuki', 'belen', 'camino', 'cuatro', 'lucerito', 'burro', 'juanes']
+  },
+  {
+    melodyId: 'rudolph',
+    title: 'Rodolfo el Reno',
+    artist: 'Johnny Marks',
+    hint: 'El reno de nariz roja brillante que guía el trineo',
+    aliases: ['rodolfo el reno', 'rudolph the red nosed reindeer', 'rudolph', 'rodolfo'],
+    clues: ['nariz', 'roja', 'reno', 'trineo', 'niebla', 'santa', 'brilla']
+  },
+  {
+    melodyId: 'tamborilero',
+    title: 'El Tamborilero',
+    artist: 'Raphael',
+    hint: 'Rom pom pom pom tocando en el portal',
+    aliases: ['el tamborilero', 'tamborilero', 'little drummer boy'],
+    clues: ['tambor', 'raphael', 'rom', 'pom', 'portal', 'belen', 'nino']
+  },
+  {
+    melodyId: 'blanca_navidad',
+    title: 'Blanca Navidad',
+    artist: 'Bing Crosby',
+    hint: 'Sueño con una Navidad blanca y nieve alrededor',
+    aliases: ['blanca navidad', 'white christmas'],
+    clues: ['blanca', 'nieve', 'sueno', 'crosby', 'invierno', 'ilusion', 'white']
+  },
+  {
+    melodyId: 'last_christmas',
+    title: 'Last Christmas',
+    artist: 'Wham / George Michael',
+    hint: 'Te di mi corazón la Navidad pasada',
+    aliases: ['last christmas'],
+    clues: ['wham', 'george', 'michael', 'corazon', 'heart', 'ochetero', 'amor']
+  },
+  {
+    melodyId: 'santa_claus',
+    title: 'Santa Claus Llego a la Ciudad',
+    artist: 'Michael Buble / Luis Miguel',
+    hint: 'Está haciendo una lista y comprobándola dos veces',
+    aliases: ['santa claus llego a la ciudad', 'santa claus is coming to town', 'santa claus'],
+    clues: ['santa', 'ciudad', 'lista', 'regalos', 'buble', 'trineo', 'noel']
+  },
+  {
+    melodyId: 'let_it_snow',
+    title: 'Let It Snow',
+    artist: 'Dean Martin / Frank Sinatra',
+    hint: 'Fuera hace tormenta pero junto al fuego se está genial',
+    aliases: ['let it snow', 'let it snow let it snow'],
+    clues: ['nieve', 'fuego', 'sinatra', 'martin', 'tormenta', 'invierno', 'frio']
+  },
+  {
+    melodyId: 'frosty',
+    title: 'Frosty the Snowman',
+    artist: 'Gene Autry',
+    hint: 'Un muñeco de nieve muy feliz con pipa y nariz de botón',
+    aliases: ['frosty the snowman', 'frosty', 'muneco de nieve'],
+    clues: ['muneco', 'nieve', 'sombrero', 'pipa', 'hielo', 'nariz', 'magia']
+  },
+  {
+    melodyId: 'burra_belen',
+    title: 'Hacia Belen va una Burra',
+    artist: 'Villancico Popular',
+    hint: 'Rin, rin, yo me remendaba, yo me remendé',
+    aliases: ['hacia belen va una burra', 'rin rin', 'burra'],
+    clues: ['rin', 'chocolate', 'molinillo', 'belen', 'burra', 'remendaba']
+  },
+  {
+    melodyId: 'chiquirritin',
+    title: 'Ay del Chiquirritin',
+    artist: 'Villancico Tradicional',
+    hint: 'Metidito entre pajas, queridito del alma',
+    aliases: ['ay del chiquirritin', 'chiquirritin'],
+    clues: ['pajas', 'alma', 'buey', 'mula', 'belen', 'nino', 'andalucia']
+  },
+  {
+    melodyId: 'marimorena',
+    title: 'La Marimorena',
+    artist: 'Villancico Español',
+    hint: 'Ande, ande, ande... que es la Nochebuena',
+    aliases: ['la marimorena', 'ande ande ande la marimorena', 'marimorena'],
+    clues: ['ande', 'nochebuena', 'portal', 'pastores', 'pandereta', 'fiesta']
+  },
+  {
+    melodyId: 'rockin_tree',
+    title: 'Rockin Around the Christmas Tree',
+    artist: 'Brenda Lee',
+    hint: 'Bailando rock alrededor del árbol navideño',
+    aliases: ['rockin around the christmas tree', 'rockin around'],
+    clues: ['rock', 'arbol', 'baile', 'brenda', 'fiesta', 'muerdago', 'tree']
+  },
+  {
+    melodyId: 'jingle_bell_rock',
+    title: 'Jingle Bell Rock',
+    artist: 'Bobby Helms',
+    hint: 'El gran cierre rockero con ritmo de cascabeles',
+    aliases: ['jingle bell rock'],
+    clues: ['rock', 'cascabeles', 'bobby', 'guitarra', 'baile', 'nieve', 'reloj']
+  }
+];
+
+class Game01AdivinaCancion extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.totalRounds = 12;
+    this.roundDuration = 22;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._startRound(0);
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.deck = [...G01_SONGS].sort(() => Math.random() - 0.5).slice(0, this.totalRounds);
+    this.roundIdx = 0;
+    this.solvedCount = 0;
+    this.teamScore = 0;
+    this.timeLeft = this.roundDuration;
+    this.phase = 'playing'; // playing | revealed | finished
+    this.revealedIndices = new Set();
+    this.revealedClues = new Set();
+    this.playerScores = new Map();
+    this.notesFx = [];
+    this.vinylAngle = 0;
+    this.eqBars = new Array(16).fill(0.15);
+    this.eqEnergy = 0.25;
+    this.isMelodyPlaying = false;
+    this._nextRoundTimer = null;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🎵 REGLAS</span>
+          <span>Escucha la melodía y escribe palabras del <strong>título, artista o pistas</strong> en <strong>#imarixu</strong> para desbloquear letras (<strong>+15/+30 pts</strong>) o acertar la canción (<strong>+100 pts</strong>). ¡Sin comandos!</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">CANCIÓN</span>
+            <span class="chip-val cyan" data-role="round">1 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ACERTADAS</span>
+            <span class="chip-val green" data-role="solved">0 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS CHAT</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.roundDuration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-compact" data-role="canvas-wrap"></div>
+
+        <div class="ag-song-board">
+          <div class="ag-board-meta">
+            <span class="ag-pill-cyan" data-role="artist-pill">🎤 Artista: ???</span>
+            <span class="ag-pill-gold" data-role="hint-pill">💡 Pista...</span>
+          </div>
+          <div class="ag-letter-slots" data-role="letter-slots"></div>
+          <div class="ag-status-line" data-role="status">🎶 ¡Escucha y escribe palabras en el chat para revelar la canción!</div>
+          <div class="ag-options-grid" data-role="options-grid"></div>
+        </div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-pink" data-role="btn-replay"><span>🔊</span> Repetir Melodía</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-reveal-letter"><span>💡</span> Revelar Letra</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-next"><span>⏭</span> Siguiente</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elRound = q('round');
+    this.elSolved = q('solved');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elArtist = q('artist-pill');
+    this.elHint = q('hint-pill');
+    this.elSlots = q('letter-slots');
+    this.elStatus = q('status');
+    this.elOptions = q('options-grid');
+    this.elLeaderboard = q('leaderboard');
+    this.btnReplay = q('btn-replay');
+    this.btnReveal = q('btn-reveal-letter');
+    this.btnNext = q('btn-next');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 190,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#12052b');
+    grad.addColorStop(0.5, '#22093f');
+    grad.addColorStop(1, '#0a041a');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    g.strokeStyle = 'rgba(0, 240, 255, 0.08)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = 0; x < width; x += 48) {
+      g.moveTo(x, 0);
+      g.lineTo(x, height);
+    }
+    for (let y = 0; y < height; y += 36) {
+      g.moveTo(0, y);
+      g.lineTo(width, y);
+    }
+    g.stroke();
+    this._bgCache = bg;
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnReplay, 'click', () => {
+      this.audio.playClick();
+      this._playCurrentSong();
+    });
+
+    this.scope.on(this.btnReveal, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._revealRandomLetter('Streamer', '#00f0ff', false);
+    });
+
+    this.scope.on(this.btnNext, 'click', () => {
+      this.audio.playClick();
+      this._advanceRound();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatPayload(payload);
+    });
+  }
+
+  _startRound(idx) {
+    this.scope.clearTimeout(this._nextRoundTimer);
+    this.audio.stopMelody();
+    if (idx >= this.deck.length) {
+      this._finishGame();
+      return;
+    }
+
+    this.roundIdx = idx;
+    this.currentSong = this.deck[idx];
+    this.phase = 'playing';
+    this.timeLeft = this.roundDuration;
+    this.revealedIndices.clear();
+    this.revealedClues.clear();
+
+    // Pre-reveal spaces/punctuation and 1 initial anchor letter
+    const chars = Array.from(this.currentSong.title);
+    const letterPositions = [];
+    chars.forEach((ch, i) => {
+      if (!/[a-zA-Z0-9áéíóúñÁÉÍÓÚÑ]/.test(ch)) {
+        this.revealedIndices.add(i);
+      } else {
+        letterPositions.push(i);
+      }
+    });
+    if (letterPositions.length > 0) {
+      this.revealedIndices.add(letterPositions[0]);
+    }
+
+    // Build 4 answer options (1 correct + 3 decoys)
+    const decoys = G01_SONGS
+      .filter((s) => s.melodyId !== this.currentSong.melodyId)
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 3);
+    this.currentOptions = [this.currentSong, ...decoys].sort(() => Math.random() - 0.5);
+
+    // Sync LiveChatPanel keywords (clues + partial title words, zero commands)
+    const titleWords = this.chat.normalizePhrase(this.currentSong.title).split(' ').filter((w) => w.length >= 3);
+    const previewWords = [...new Set([...this.currentSong.clues.slice(0, 4), titleWords[0]].filter(Boolean))];
+    this.updateChatContext({
+      chatHint: `Escribe pistas (${this.currentSong.clues.slice(0, 3).join(', ')}) para abrir letras o el título completo.`,
+      keywords: previewWords,
+      simPhrases: [
+        ...this.currentSong.clues,
+        ...titleWords,
+        this.currentSong.artist.split(' ')[0],
+        this.currentSong.title
+      ]
+    });
+
+    this._renderRoundUI();
+    this._renderLeaderboard();
+    this._playCurrentSong();
+  }
+
+  _playCurrentSong() {
+    if (!this.currentSong) return;
+    this.isMelodyPlaying = true;
+    this.eqEnergy = 0.9;
+    this.audio.playCarolMelody(
+      this.currentSong.melodyId,
+      () => { this.eqEnergy = 1.0; },
+      () => { this.isMelodyPlaying = false; }
+    );
+  }
+
+  _handleChatPayload(payload) {
+    const song = this.currentSong;
+    if (!song) return;
+
+    const normFull = payload.normalizedText;
+    const compact = payload.compactText;
+
+    // 1. Check exact song title or alias match (or exact option letter A-D)
+    const validFulls = [song.title, ...song.aliases].map((a) => this.chat.normalizeText(a));
+    const correctOptIdx = this.currentOptions.findIndex((o) => o.melodyId === song.melodyId);
+    const correctLetter = ['a', 'b', 'c', 'd'][correctOptIdx];
+
+    if (
+      validFulls.includes(compact) ||
+      normFull === correctLetter ||
+      (compact.length >= 6 && validFulls.some((v) => v.includes(compact) && compact.length >= Math.floor(v.length * 0.72)))
+    ) {
+      const speedBonus = Math.round(this.timeLeft * 2);
+      const pts = 100 + speedBonus;
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.markChatHit(payload, {
+        matchedWords: payload.words.slice(0, 3),
+        tag: `🏆 +${pts} PTS`,
+        accent: 'gold'
+      });
+      this._spawnCanvasText(`🏆 ${payload.displayName}: +${pts}`, '#ffe600', true);
+      this._solveRound(true, `🎉 ¡${payload.displayName} acertó "${song.title}" (+${pts} pts)!`);
+      return;
+    }
+
+    // 2. Check if any chat word matches a word inside the song title or artist -> unlock exact word letters
+    const titleWords = this.chat.normalizePhrase(song.title).split(' ').filter((w) => w.length >= 2);
+    const artistWords = this.chat.normalizePhrase(song.artist).split(' ').filter((w) => w.length >= 3);
+    const hitTitleWords = payload.words.filter((w) => titleWords.includes(w) || artistWords.includes(w));
+
+    if (hitTitleWords.length > 0) {
+      let unlockedNow = 0;
+      const chars = Array.from(song.title);
+      const segments = song.title.split(/(\s+)/);
+      let cursor = 0;
+      segments.forEach((seg) => {
+        const normSeg = this.chat.normalizeWord(seg);
+        if (normSeg && hitTitleWords.includes(normSeg)) {
+          for (let k = 0; k < seg.length; k++) {
+            if (!this.revealedIndices.has(cursor + k)) {
+              this.revealedIndices.add(cursor + k);
+              unlockedNow++;
+            }
+          }
+        }
+        cursor += seg.length;
+      });
+
+      // If artist matched, reveal artist pill + 2 letters
+      if (payload.words.some((w) => artistWords.includes(w))) {
+        if (this.elArtist) this.elArtist.textContent = `🎤 Artista: ${song.artist}`;
+        unlockedNow += this._revealRandomLetter(payload.displayName, payload.userColor, true) ? 1 : 0;
+      }
+
+      if (unlockedNow > 0) {
+        const pts = 30;
+        this._awardPoints(payload.displayName, payload.userColor, pts);
+        this.audio.playTone(660, 'triangle', 0.08, 0, 0.3);
+        this.markChatHit(payload, {
+          matchedWords: hitTitleWords,
+          tag: `🔓 +${pts} PTS`,
+          accent: 'cyan'
+        });
+        this._spawnCanvasText(`🔓 ${hitTitleWords[0].toUpperCase()}`, '#00f0ff', false);
+        this._renderSlots();
+        this._renderLeaderboard();
+
+        // Check if all letters are now unlocked
+        if (this.revealedIndices.size >= chars.length) {
+          this._solveRound(true, `✨ ¡El chat desbloqueó toda la canción: "${song.title}"!`);
+        }
+        return;
+      }
+    }
+
+    // 3. Check thematic clue words -> unlock 1 random hidden letter
+    const clueHits = payload.words.filter((w) => song.clues.includes(w) && !this.revealedClues.has(w));
+    if (clueHits.length > 0) {
+      clueHits.forEach((w) => this.revealedClues.add(w));
+      const revealed = this._revealRandomLetter(payload.displayName, payload.userColor, true);
+      if (revealed) {
+        const pts = 15;
+        this._awardPoints(payload.displayName, payload.userColor, pts);
+        this.audio.playTone(540, 'sine', 0.07, 0, 0.25);
+        this.markChatHit(payload, {
+          matchedWords: clueHits,
+          tag: `💡 PISTA +${pts}`,
+          accent: 'pink'
+        });
+        this._spawnCanvasText(`💡 ${clueHits[0].toUpperCase()}`, '#ff007f', false);
+        this._renderLeaderboard();
+      }
+    }
+  }
+
+  _revealRandomLetter(author, color, silent = false) {
+    if (!this.currentSong) return false;
+    const chars = Array.from(this.currentSong.title);
+    const hidden = [];
+    chars.forEach((ch, i) => {
+      if (!this.revealedIndices.has(i) && /[a-zA-Z0-9áéíóúñÁÉÍÓÚÑ]/.test(ch)) {
+        hidden.push(i);
+      }
+    });
+    if (hidden.length === 0) return false;
+    const pick = hidden[Math.floor(Math.random() * hidden.length)];
+    this.revealedIndices.add(pick);
+    this._renderSlots();
+    if (!silent) {
+      this._spawnCanvasText(`💡 LETRA "${chars[pick].toUpperCase()}"`, color || '#00f0ff', false);
+    }
+    return true;
+  }
+
+  _solveRound(wasSolved, message) {
+    if (this.phase !== 'playing') return;
+    this.phase = 'revealed';
+    this.audio.stopMelody();
+    this.isMelodyPlaying = false;
+
+    const chars = Array.from(this.currentSong.title);
+    chars.forEach((_, i) => this.revealedIndices.add(i));
+
+    if (wasSolved) {
+      this.solvedCount++;
+      this.audio.playCorrect();
+      this.confetti.blast(50);
+    } else {
+      this.audio.playWrong();
+    }
+
+    if (this.elArtist) this.elArtist.textContent = `🎤 Artista: ${this.currentSong.artist}`;
+    if (this.elStatus) this.elStatus.textContent = message;
+    this._renderSlots(true);
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    // Highlight correct option button
+    this.elOptions.querySelectorAll('button').forEach((btn) => {
+      btn.disabled = true;
+      if (btn.dataset.melody === this.currentSong.melodyId) {
+        btn.classList.add('ag-opt-correct');
+      }
+    });
+
+    this._nextRoundTimer = this.scope.setTimeout(() => {
+      this._advanceRound();
+    }, 2800);
+  }
+
+  _advanceRound() {
+    this.scope.clearTimeout(this._nextRoundTimer);
+    if (this.roundIdx + 1 >= this.deck.length) {
+      this._finishGame();
+    } else {
+      this._startRound(this.roundIdx + 1);
+    }
+  }
+
+  _finishGame() {
+    this.phase = 'finished';
+    this.audio.stopMelody();
+    const top = this._getTopPlayers(1)[0];
+    const winnerName = top ? top.name : 'Chat de #imarixu';
+    if (this.elStatus) {
+      this.elStatus.textContent = `🏁 ¡Fin del reto musical! ${this.solvedCount}/${this.totalRounds} canciones · MVP: ${winnerName} (${this.teamScore} pts)`;
+    }
+    if (this.solvedCount >= Math.ceil(this.totalRounds * 0.5)) {
+      this.triggerVictory({
+        winner: winnerName,
+        score: this.solvedCount,
+        avgSpeed: '1.2'
+      });
+    }
+  }
+
+  _awardPoints(name, color, pts) {
+    this.teamScore += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+    this._updateHUD();
+  }
+
+  _getTopPlayers(limit = 5) {
+    return Array.from(this.playerScores.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+
+  _renderRoundUI() {
+    this._updateHUD();
+    if (this.elArtist) this.elArtist.textContent = '🎤 Artista: ??? (escríbelo para pista)';
+    if (this.elHint) this.elHint.textContent = `💡 ${this.currentSong.hint}`;
+    if (this.elStatus) this.elStatus.textContent = '🎶 ¡Escribe pistas o el nombre de la canción en el chat!';
+    this._renderSlots(false);
+
+    const letters = ['A', 'B', 'C', 'D'];
+    this.elOptions.innerHTML = '';
+    this.currentOptions.forEach((opt, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-option-btn';
+      btn.dataset.melody = opt.melodyId;
+      btn.innerHTML = `<span class="ag-opt-letter">${letters[i]}</span><span>${this.chat.escapeHtml(opt.title)}</span>`;
+      btn.onclick = () => {
+        if (this.phase !== 'playing') return;
+        const ok = opt.melodyId === this.currentSong.melodyId;
+        if (ok) {
+          this._awardPoints('Tú (Streamer)', '#ffd700', 80);
+          this._solveRound(true, `✨ ¡Correcto! Era "${this.currentSong.title}" (+80 pts).`);
+        } else {
+          btn.classList.add('ag-opt-wrong');
+          btn.disabled = true;
+          this.audio.playWrong();
+        }
+      };
+      this.elOptions.appendChild(btn);
+    });
+  }
+
+  _renderSlots(solved = false) {
+    if (!this.elSlots || !this.currentSong) return;
+    const words = this.currentSong.title.split(' ');
+    let cursor = 0;
+    const html = words.map((word) => {
+      const tiles = Array.from(word).map((ch) => {
+        const idx = cursor++;
+        const open = solved || this.revealedIndices.has(idx);
+        return `<span class="ag-letter-tile ${open ? 'is-open' : ''} ${solved ? 'is-solved' : ''}">${open ? this.chat.escapeHtml(ch.toUpperCase()) : ''}</span>`;
+      }).join('');
+      cursor++; // space
+      return `<span class="ag-word-group">${tiles}</span>`;
+    }).join('');
+    this.elSlots.innerHTML = html;
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = this._getTopPlayers(4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🏆 Marcador en vivo: esperando palabras del chat...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _updateHUD() {
+    if (this.elRound) this.elRound.textContent = `${this.roundIdx + 1} / ${this.totalRounds}`;
+    if (this.elSolved) this.elSolved.textContent = `${this.solvedCount} / ${this.totalRounds}`;
+    if (this.elScore) this.elScore.textContent = String(this.teamScore);
+  }
+
+  _spawnCanvasText(text, color, big = false) {
+    const { width, height } = this.canvasCtrl.getSize();
+    const maxFx = perfManager.isFluid() ? 10 : 22;
+    if (this.notesFx.length >= maxFx) this.notesFx.shift();
+    this.notesFx.push({
+      text,
+      color,
+      big,
+      x: width * (0.28 + Math.random() * 0.55),
+      y: height - 24,
+      vy: -(48 + Math.random() * 34),
+      life: 1.9,
+      maxLife: 1.9
+    });
+    this.eqEnergy = Math.min(1, this.eqEnergy + 0.45);
+  }
+
+  _tickAndRender(dt) {
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const pct = (this.timeLeft / this.roundDuration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 28);
+      }
+      if (this.timeLeft <= 0) {
+        this._solveRound(false, `⏰ ¡Tiempo agotado! Era "${this.currentSong.title}".`);
+      }
+    }
+
+    // Update vinyl & equalizer physics
+    const spinSpeed = this.isMelodyPlaying ? 2.8 : (this.phase === 'playing' ? 1.1 : 0.3);
+    this.vinylAngle += spinSpeed * dt;
+    this.eqEnergy = Math.max(this.isMelodyPlaying ? 0.55 : 0.14, this.eqEnergy - dt * 0.6);
+
+    for (let i = 0; i < this.eqBars.length; i++) {
+      const target = Math.max(0.1, this.eqEnergy * (0.35 + 0.65 * Math.abs(Math.sin(this.vinylAngle * 2.5 + i * 0.65))));
+      this.eqBars[i] += (target - this.eqBars[i]) * Math.min(1, dt * 10);
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Draw Neon Vinyl on left side
+    const vx = Math.min(110, width * 0.16);
+    const vy = height * 0.5;
+    const vr = Math.min(64, height * 0.36);
+
+    ctx.fillStyle = '#090314';
+    ctx.beginPath();
+    ctx.arc(vx, vy, vr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = this.isMelodyPlaying ? '#00f0ff' : '#ff007f';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Grooves
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(vx, vy, vr * 0.72, 0, Math.PI * 2);
+    ctx.arc(vx, vy, vr * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Rotating neon highlight wedge
+    ctx.save();
+    ctx.translate(vx, vy);
+    ctx.rotate(this.vinylAngle);
+    ctx.strokeStyle = '#ffe600';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, vr * 0.84, 0, 0.9);
+    ctx.stroke();
+    ctx.fillStyle = '#ff007f';
+    ctx.beginPath();
+    ctx.arc(0, 0, vr * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '20px sans-serif';
+    ctx.fillText('🎄', vx, vy + 1);
+
+    // Draw Equalizer Spectrum across right 70%
+    const eqStart = vx + vr + 28;
+    const eqWidth = Math.max(120, width - eqStart - 24);
+    const barGap = 6;
+    const barW = Math.max(8, (eqWidth - barGap * (this.eqBars.length - 1)) / this.eqBars.length);
+    const maxBarH = height * 0.68;
+    const baseLine = height - 24;
+
+    for (let i = 0; i < this.eqBars.length; i++) {
+      const h = this.eqBars[i] * maxBarH;
+      const bx = eqStart + i * (barW + barGap);
+      ctx.fillStyle = i % 3 === 0 ? '#ff007f' : (i % 3 === 1 ? '#00f0ff' : '#ffe600');
+      ctx.fillRect(bx, baseLine - h, barW, h);
+    }
+
+    // Floating chat feedback notes
+    ctx.textAlign = 'center';
+    for (let i = this.notesFx.length - 1; i >= 0; i--) {
+      const n = this.notesFx[i];
+      n.life -= dt;
+      if (n.life <= 0) {
+        this.notesFx.splice(i, 1);
+        continue;
+      }
+      n.y += n.vy * dt;
+      ctx.globalAlpha = Math.max(0, n.life / n.maxLife);
+      ctx.font = `700 ${n.big ? 18 : 14}px "Luckiest Guy", sans-serif`;
+      ctx.fillStyle = n.color;
+      ctx.fillText(n.text, n.x, n.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this.scope.clearTimeout(this._nextRoundTimer);
+    this.audio.stopMelody();
+    this._resetState();
+    this._startRound(0);
+  }
+}
+
+gameRegistry.register('game-01', Game01AdivinaCancion, {
+  implemented: true,
+  description: 'Escucha los 20 clásicos navideños; cada pista o palabra del chat desbloquea letras y suma puntos en vivo.',
+  chatHint: 'Escribe palabras del título, artista o pistas temáticas para revelar letras (+15/+30) o acierta (+100).',
+  instructions: [
+    '<strong>Escucha el Sintetizador:</strong> Suena un clásico de <em>canciones_navidad.txt</em>. Pulsa <strong>Repetir Melodía</strong> cuando quieras.',
+    '<strong>Pistas del Chat (#imarixu):</strong> Si alguien escribe una palabra del título, artista o pista temática, se <strong>desbloquean letras</strong> y suma puntos.',
+    '<strong>Acierto Total:</strong> Escribir el título completo en el chat o pulsar la opción correcta suma <strong>+100 pts</strong> y corona al MVP.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game02-karaoke.js
+// ==========================================
+/**
+ * Minijuego 02: Karaoke Navideño Vice City (Chat-Powered Lyric Stage)
+ * ---------------------------------------------------------------------------
+ * Basado en las 20 canciones navideñas de canciones_navidad.txt.
+ * - Las palabras escritas en #imarixu (sin comandos ! ni /) van rellenando
+ *   palabras clave de la estrofa, subiendo el Combo y disparando focos/ondas
+ *   en el escenario Canvas 60 FPS, hasta completar la palabra final oculta!
+ */
+
+
+
+
+
+const G02_CHEER_WORDS = new Set([
+  'fuego', 'temazo', 'bravo', 'cantar', 'ole', 'aplauso', 'bis', 'fiesta', 'vamos', 'genial', 'navidad'
+]);
+
+const G02_KARAOKE_TRACKS = [
+  {
+    song: 'Campana sobre Campana',
+    melodyId: 'campana',
+    lyric: 'Campana sobre campana, y sobre campana ____',
+    fillWords: ['campana', 'sobre'],
+    target: 'una',
+    aliases: ['una', '1']
+  },
+  {
+    song: 'Feliz Navidad',
+    melodyId: 'feliz_navidad',
+    lyric: 'Feliz Navidad, próspero año y ____',
+    fillWords: ['feliz', 'navidad', 'prospero', 'ano'],
+    target: 'felicidad',
+    aliases: ['felicidad']
+  },
+  {
+    song: 'Noche de Paz',
+    melodyId: 'noche_de_paz',
+    lyric: 'Noche de paz, noche de amor, todo duerme en ____',
+    fillWords: ['noche', 'paz', 'amor', 'duerme'],
+    target: 'derredor',
+    aliases: ['derredor', 'alrededor']
+  },
+  {
+    song: 'Los Peces en el Río',
+    melodyId: 'peces_rio',
+    lyric: 'Pero mira cómo beben los peces en el ____',
+    fillWords: ['mira', 'beben', 'peces'],
+    target: 'río',
+    aliases: ['rio', 'río']
+  },
+  {
+    song: 'We Wish You a Merry Christmas',
+    melodyId: 'merry_christmas',
+    lyric: 'We wish you a merry Christmas and a happy new ____',
+    fillWords: ['wish', 'merry', 'christmas', 'happy', 'new'],
+    target: 'year',
+    aliases: ['year', 'ano']
+  },
+  {
+    song: 'Mi Burrito Sabanero',
+    melodyId: 'burrito',
+    lyric: 'Con mi burrito sabanero voy camino de ____',
+    fillWords: ['burrito', 'sabanero', 'camino'],
+    target: 'Belén',
+    aliases: ['belen', 'belén']
+  },
+  {
+    song: 'Rudolph the Red-Nosed Reindeer',
+    melodyId: 'rudolph',
+    lyric: 'Rudolph the red-nosed reindeer had a very shiny ____',
+    fillWords: ['rudolph', 'reindeer', 'shiny'],
+    target: 'nose',
+    aliases: ['nose', 'nariz']
+  },
+  {
+    song: 'El Tamborilero',
+    melodyId: 'tamborilero',
+    lyric: 'El camino que lleva a Belén baja hasta el valle que la nieve ____',
+    fillWords: ['camino', 'belen', 'valle', 'nieve'],
+    target: 'cubrió',
+    aliases: ['cubrio', 'cubrió']
+  },
+  {
+    song: 'Blanca Navidad',
+    melodyId: 'blanca_navidad',
+    lyric: 'Oh, blanca Navidad, sueño y con la nieve alrededor, blanca es mi ____',
+    fillWords: ['blanca', 'navidad', 'sueno', 'nieve'],
+    target: 'ilusión',
+    aliases: ['ilusion', 'ilusión']
+  },
+  {
+    song: 'Silent Night',
+    melodyId: 'noche_de_paz',
+    lyric: 'Silent night, holy night, all is calm, all is ____',
+    fillWords: ['silent', 'night', 'holy', 'calm'],
+    target: 'bright',
+    aliases: ['bright']
+  },
+  {
+    song: 'Santa Claus Is Coming to Town',
+    melodyId: 'santa_claus',
+    lyric: 'You better watch out, you better not cry, I am telling you ____',
+    fillWords: ['watch', 'out', 'cry', 'santa'],
+    target: 'why',
+    aliases: ['why']
+  },
+  {
+    song: 'Ay del Chiquirritín',
+    melodyId: 'chiquirritin',
+    lyric: 'Ay del chiquirritín, metidito entre pajas, queridito del ____',
+    fillWords: ['chiquirritin', 'pajas', 'queridito'],
+    target: 'alma',
+    aliases: ['alma']
+  },
+  {
+    song: 'All I Want for Christmas Is You',
+    melodyId: 'all_i_want',
+    lyric: 'All I want for Christmas is ____',
+    fillWords: ['want', 'christmas', 'all'],
+    target: 'you',
+    aliases: ['you', 'tu']
+  },
+  {
+    song: 'Jingle Bells',
+    melodyId: 'jingle_bells',
+    lyric: 'Oh what fun it is to ride in a one-horse open ____',
+    fillWords: ['fun', 'ride', 'open', 'jingle'],
+    target: 'sleigh',
+    aliases: ['sleigh', 'way', 'trineo']
+  },
+  {
+    song: 'Last Christmas',
+    melodyId: 'last_christmas',
+    lyric: 'Last Christmas I gave you my ____',
+    fillWords: ['last', 'christmas', 'gave'],
+    target: 'heart',
+    aliases: ['heart', 'corazon']
+  },
+  {
+    song: 'La Marimorena',
+    melodyId: 'marimorena',
+    lyric: 'Ande, ande, ande la Marimorena, ande, ande, ande que es la ____',
+    fillWords: ['ande', 'marimorena'],
+    target: 'Nochebuena',
+    aliases: ['nochebuena']
+  },
+  {
+    song: 'Frosty the Snowman',
+    melodyId: 'frosty',
+    lyric: 'Frosty the Snowman was a jolly happy ____',
+    fillWords: ['frosty', 'snowman', 'jolly', 'happy'],
+    target: 'soul',
+    aliases: ['soul', 'nose']
+  },
+  {
+    song: 'Let It Snow',
+    melodyId: 'let_it_snow',
+    lyric: 'Let it snow, let it snow, let it ____',
+    fillWords: ['let', 'nieve'],
+    target: 'snow',
+    aliases: ['snow', 'nieve']
+  },
+  {
+    song: 'Hacia Belén va una Burra',
+    melodyId: 'burra_belen',
+    lyric: 'Hacia Belén va una burra, rin, rin, yo me remendaba, yo me ____',
+    fillWords: ['belen', 'burra', 'rin'],
+    target: 'remendé',
+    aliases: ['remende', 'remendé']
+  },
+  {
+    song: 'Jingle Bell Rock',
+    melodyId: 'jingle_bell_rock',
+    lyric: 'Jingle bell, jingle bell, jingle bell ____',
+    fillWords: ['jingle', 'bell'],
+    target: 'rock',
+    aliases: ['rock']
+  }
+];
+
+class Game02KaraokeNavideno extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.totalRounds = 12;
+    this.roundDuration = 20;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._startRound(0);
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.tracks = [...G02_KARAOKE_TRACKS].sort(() => Math.random() - 0.5).slice(0, this.totalRounds);
+    this.roundIdx = 0;
+    this.completedRounds = 0;
+    this.totalScore = 0;
+    this.combo = 1;
+    this.hype = 25; // 0..100
+    this.timeLeft = this.roundDuration;
+    this.phase = 'playing';
+    this.litFillWords = new Set();
+    this.revealedClimaxLetters = 0;
+    this.playerScores = new Map();
+    this.stageBeams = [];
+    this.floatingWords = [];
+    this.stageTime = 0;
+    this._nextTimer = null;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🎤 REGLAS</span>
+          <span>Canta desde <strong>#imarixu</strong>: escribe palabras de la letra para <strong>encender la estrofa y subir Combo</strong> (+25 pts), anima con <em>fuego/temazo/bravo</em> (+10) o completa la <strong>palabra final</strong> (+100 × Combo).</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ESTROFA</span>
+            <span class="chip-val cyan" data-role="round">1 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">COMBO SHOW</span>
+            <span class="chip-val pink" data-role="combo">x1</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">HYPE ESCENARIO</span>
+            <span class="chip-val green" data-role="hype">25%</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTUACIÓN</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.roundDuration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-compact" data-role="canvas-wrap"></div>
+
+        <div class="ag-karaoke-stage-card">
+          <div class="ag-board-meta">
+            <span class="ag-pill-pink" data-role="song-title">🎵 Canción</span>
+            <span class="ag-pill-cyan" data-role="chorus-progress">✨ Palabras encendidas: 0</span>
+          </div>
+          <div class="ag-karaoke-lyric" data-role="lyric-box"></div>
+          <div class="ag-status-line" data-role="status">🎤 ¡Canta escribiendo palabras de la letra en #imarixu!</div>
+        </div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-pink" data-role="btn-melody"><span>🔊</span> Melodía</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-hint"><span>✨</span> Pista Palabra</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-next"><span>⏭</span> Siguiente</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elRound = q('round');
+    this.elCombo = q('combo');
+    this.elHype = q('hype');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elSongTitle = q('song-title');
+    this.elChorusProgress = q('chorus-progress');
+    this.elLyric = q('lyric-box');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnMelody = q('btn-melody');
+    this.btnHint = q('btn-hint');
+    this.btnNext = q('btn-next');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 195,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#14042c');
+    grad.addColorStop(0.65, '#250a44');
+    grad.addColorStop(1, '#090315');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Stage floor reflection line
+    g.fillStyle = 'rgba(255, 0, 127, 0.14)';
+    g.fillRect(0, height - 30, width, 30);
+    g.fillStyle = 'rgba(0, 240, 255, 0.35)';
+    g.fillRect(0, height - 30, width, 2);
+    this._bgCache = bg;
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnMelody, 'click', () => {
+      this.audio.playClick();
+      if (this.currentTrack) {
+        this.audio.playCarolMelody(this.currentTrack.melodyId);
+      }
+    });
+
+    this.scope.on(this.btnHint, 'click', () => {
+      if (this.phase !== 'playing' || !this.currentTrack) return;
+      this.audio.playClick();
+      this.revealedClimaxLetters = Math.min(this.currentTrack.target.length - 1, this.revealedClimaxLetters + 1);
+      this._renderLyric(false);
+    });
+
+    this.scope.on(this.btnNext, 'click', () => {
+      this.audio.playClick();
+      this._advanceRound();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatWord(payload);
+    });
+  }
+
+  _startRound(idx) {
+    this.scope.clearTimeout(this._nextTimer);
+    this.audio.stopMelody();
+    if (idx >= this.tracks.length) {
+      this._finishGame();
+      return;
+    }
+
+    this.roundIdx = idx;
+    this.currentTrack = this.tracks[idx];
+    this.phase = 'playing';
+    this.timeLeft = this.roundDuration;
+    this.litFillWords.clear();
+    this.revealedClimaxLetters = 1;
+
+    const previewKeywords = [
+      ...this.currentTrack.fillWords.slice(0, 3),
+      'temazo',
+      'fuego'
+    ];
+    this.updateChatContext({
+      chatHint: `Canta "${this.currentTrack.song}": escribe palabras de la estrofa o la palabra oculta final.`,
+      keywords: previewKeywords,
+      simPhrases: [
+        ...this.currentTrack.fillWords,
+        this.currentTrack.target,
+        'temazo',
+        'fuego',
+        'bravo'
+      ]
+    });
+
+    if (this.elSongTitle) this.elSongTitle.textContent = `🎵 ${this.currentTrack.song}`;
+    if (this.elStatus) this.elStatus.textContent = '🎤 ¡Enciende las palabras del verso y clava la palabra final!';
+    this._renderLyric(false);
+    this._updateHUD();
+    this._renderLeaderboard();
+    this.audio.playCarolMelody(this.currentTrack.melodyId);
+  }
+
+  _handleChatWord(payload) {
+    const track = this.currentTrack;
+    if (!track) return;
+
+    const validTargets = [track.target, ...(track.aliases || [])].map((t) => this.chat.normalizeWord(t));
+
+    // 1. Check climax missing word match!
+    const climaxHit = payload.words.find((w) => validTargets.includes(w)) || (validTargets.includes(payload.compactText) ? payload.compactText : null);
+    if (climaxHit) {
+      const pts = 100 * this.combo;
+      this.hype = Math.min(100, this.hype + 22);
+      this.combo = Math.min(5, this.combo + 1);
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.markChatHit(payload, {
+        matchedWords: [climaxHit],
+        tag: `🎤 CLÍMAX +${pts}`,
+        accent: 'gold'
+      });
+      this._spawnStageBurst(`🎤 ${track.target.toUpperCase()}!`, '#ffe600', true);
+      this._completeRound(true, `🌟 ¡${payload.displayName} clavó "${track.target.toUpperCase()}" (+${pts} pts · Combo x${this.combo})!`);
+      return;
+    }
+
+    // 2. Check interactive lyric fill words!
+    const matchedFill = payload.words.filter((w) => track.fillWords.includes(w));
+    if (matchedFill.length > 0) {
+      let newlyLit = 0;
+      matchedFill.forEach((w) => {
+        if (!this.litFillWords.has(w)) {
+          this.litFillWords.add(w);
+          newlyLit++;
+        }
+      });
+
+      const pts = newlyLit > 0 ? 25 * newlyLit : 10;
+      if (newlyLit > 0) {
+        this.combo = Math.min(5, this.combo + 1);
+        this.hype = Math.min(100, this.hype + 14);
+        // Unlock a bonus letter on the climax word when all fill words are lit!
+        if (this.litFillWords.size >= track.fillWords.length) {
+          this.revealedClimaxLetters = Math.min(track.target.length - 1, this.revealedClimaxLetters + 1);
+        }
+      } else {
+        this.hype = Math.min(100, this.hype + 5);
+      }
+
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.audio.playTone(720, 'triangle', 0.08, 0, 0.3);
+      this.markChatHit(payload, {
+        matchedWords: matchedFill,
+        tag: `🎶 CORO +${pts}`,
+        accent: 'cyan'
+      });
+      this._spawnStageBurst(`🎶 ${matchedFill[0].toUpperCase()}`, '#00f0ff', false);
+      this._renderLyric(false);
+      this._updateHUD();
+      this._renderLeaderboard();
+      return;
+    }
+
+    // 3. Cheer / Hype words boost stage visuals & score
+    const cheerHit = payload.words.find((w) => G02_CHEER_WORDS.has(w));
+    if (cheerHit) {
+      const pts = 10;
+      this.hype = Math.min(100, this.hype + 8);
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.audio.playTone(580, 'sine', 0.06, 0, 0.2);
+      this.markChatHit(payload, {
+        matchedWords: [cheerHit],
+        tag: `🔥 HYPE +${pts}`,
+        accent: 'pink'
+      });
+      this._spawnStageBurst(`🔥 ${cheerHit.toUpperCase()}`, '#ff007f', false);
+      this._updateHUD();
+      this._renderLeaderboard();
+    }
+  }
+
+  _completeRound(solved, statusMsg) {
+    if (this.phase !== 'playing') return;
+    this.phase = 'revealed';
+    this.audio.stopMelody();
+
+    if (solved) {
+      this.completedRounds++;
+      this.audio.playCorrect();
+      this.confetti.blast(55);
+    } else {
+      this.combo = 1;
+      this.audio.playWrong();
+    }
+
+    if (this.elStatus) this.elStatus.textContent = statusMsg;
+    this._renderLyric(true);
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    this._nextTimer = this.scope.setTimeout(() => {
+      this._advanceRound();
+    }, 2600);
+  }
+
+  _advanceRound() {
+    this.scope.clearTimeout(this._nextTimer);
+    if (this.roundIdx + 1 >= this.tracks.length) {
+      this._finishGame();
+    } else {
+      this._startRound(this.roundIdx + 1);
+    }
+  }
+
+  _finishGame() {
+    this.phase = 'finished';
+    this.audio.stopMelody();
+    const top = this._getTopPlayers(1)[0];
+    const winnerName = top ? top.name : 'Coro de #imarixu';
+    if (this.elStatus) {
+      this.elStatus.textContent = `🎤 ¡Show completado! ${this.completedRounds}/${this.totalRounds} estrofas · Estrella: ${winnerName} (${this.totalScore} pts)`;
+    }
+    if (this.completedRounds >= Math.ceil(this.totalRounds * 0.45)) {
+      this.triggerVictory({
+        winner: winnerName,
+        score: this.completedRounds,
+        avgSpeed: '1.1'
+      });
+    }
+  }
+
+  _renderLyric(revealed) {
+    if (!this.elLyric || !this.currentTrack) return;
+    const track = this.currentTrack;
+
+    const climaxDisplay = revealed
+      ? `<span class="ag-karaoke-blank is-solved">${this.chat.escapeHtml(track.target.toUpperCase())}</span>`
+      : (() => {
+          const chars = Array.from(track.target).map((ch, i) => (i < this.revealedClimaxLetters ? ch.toUpperCase() : '_'));
+          return `<span class="ag-karaoke-blank">${this.chat.escapeHtml(chars.join(' '))}</span>`;
+        })();
+
+    const parts = track.lyric.split(/(\s+)/).map((tok) => {
+      if (tok === '____') return climaxDisplay;
+      if (!tok.trim()) return tok;
+      const norm = this.chat.normalizeWord(tok);
+      if (track.fillWords.includes(norm)) {
+        const isLit = revealed || this.litFillWords.has(norm);
+        return `<span class="ag-karaoke-word ${isLit ? 'is-lit' : 'is-dim'}">${this.chat.escapeHtml(tok)}</span>`;
+      }
+      return this.chat.escapeHtml(tok);
+    }).join('');
+
+    this.elLyric.innerHTML = `"${parts}"`;
+    if (this.elChorusProgress) {
+      this.elChorusProgress.textContent = `✨ Coro encendido: ${this.litFillWords.size} / ${track.fillWords.length}`;
+    }
+  }
+
+  _awardPoints(name, color, pts) {
+    this.totalScore += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _getTopPlayers(limit = 4) {
+    return Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  _updateHUD() {
+    if (this.elRound) this.elRound.textContent = `${this.roundIdx + 1} / ${this.totalRounds}`;
+    if (this.elCombo) this.elCombo.textContent = `x${this.combo}`;
+    if (this.elHype) this.elHype.textContent = `${Math.round(this.hype)}%`;
+    if (this.elScore) this.elScore.textContent = String(this.totalScore);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = this._getTopPlayers(4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🎤 Marcador: ¡escribe palabras de la letra para subir al escenario!</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _spawnStageBurst(label, color, big) {
+    const { width, height } = this.canvasCtrl.getSize();
+    const maxW = perfManager.isFluid() ? 10 : 22;
+    if (this.floatingWords.length >= maxW) this.floatingWords.shift();
+    this.floatingWords.push({
+      label,
+      color,
+      big,
+      x: width * (0.2 + Math.random() * 0.6),
+      y: height - 34,
+      vy: -(55 + Math.random() * 45),
+      life: 1.7,
+      maxLife: 1.7
+    });
+
+    this.stageBeams.push({
+      x: width * (0.15 + Math.random() * 0.7),
+      color,
+      life: 0.65,
+      maxLife: 0.65
+    });
+    if (this.stageBeams.length > 8) this.stageBeams.shift();
+  }
+
+  _tickAndRender(dt) {
+    this.stageTime += dt;
+    this.hype = Math.max(15, this.hype - dt * 2.4);
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const pct = (this.timeLeft / this.roundDuration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 28);
+      }
+      if (this.timeLeft <= 0) {
+        this._completeRound(false, `⏰ ¡Fin de estrofa! La palabra era "${this.currentTrack.target.toUpperCase()}".`);
+      }
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Sweeping Vicefest stage spotlights
+    const beamColors = ['rgba(255,0,127,0.16)', 'rgba(0,240,255,0.16)', 'rgba(255,230,0,0.13)'];
+    for (let i = 0; i < 3; i++) {
+      const topX = width * (0.2 + i * 0.3);
+      const sway = Math.sin(this.stageTime * (1.2 + i * 0.35) + i * 2) * (width * 0.16);
+      ctx.fillStyle = beamColors[i];
+      ctx.beginPath();
+      ctx.moveTo(topX, 0);
+      ctx.lineTo(topX + sway - 55, height - 30);
+      ctx.lineTo(topX + sway + 55, height - 30);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Chat-triggered burst spotlight flashes
+    for (let i = this.stageBeams.length - 1; i >= 0; i--) {
+      const b = this.stageBeams[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        this.stageBeams.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = (b.life / b.maxLife) * 0.32;
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.moveTo(b.x, 0);
+      ctx.lineTo(b.x - 75, height - 30);
+      ctx.lineTo(b.x + 75, height - 30);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Reactive Hype Wave across stage
+    const amp = 12 + (this.hype / 100) * 34;
+    ctx.strokeStyle = this.combo >= 3 ? '#ffe600' : '#00f0ff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    const midY = height * 0.52;
+    for (let x = 0; x <= width; x += 14) {
+      const y = midY + Math.sin(x * 0.025 + this.stageTime * 5.5) * amp * Math.sin((x / width) * Math.PI);
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Floating sung words
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = this.floatingWords.length - 1; i >= 0; i--) {
+      const fw = this.floatingWords[i];
+      fw.life -= dt;
+      if (fw.life <= 0) {
+        this.floatingWords.splice(i, 1);
+        continue;
+      }
+      fw.y += fw.vy * dt;
+      ctx.globalAlpha = Math.max(0, fw.life / fw.maxLife);
+      ctx.font = `700 ${fw.big ? 22 : 15}px "Luckiest Guy", sans-serif`;
+      ctx.fillStyle = fw.color;
+      ctx.fillText(fw.label, fw.x, fw.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this.scope.clearTimeout(this._nextTimer);
+    this.audio.stopMelody();
+    this._resetState();
+    this._startRound(0);
+  }
+}
+
+gameRegistry.register('game-02', Game02KaraokeNavideno, {
+  implemented: true,
+  description: 'Las palabras del chat encienden la letra en vivo, suben el Combo del escenario y completan el estribillo.',
+  chatHint: 'Escribe palabras de la estrofa para subir Combo (+25), anima con fuego/temazo (+10) o completa la palabra final (+100).',
+  instructions: [
+    '<strong>Ilumina la Estrofa:</strong> Cada palabra resaltada que escriba el chat enciende el karaoke y sube el <strong>Combo (hasta x5)</strong>.',
+    '<strong>Anima el Show:</strong> Palabras como <em>temazo, fuego, bravo, fiesta</em> disparan focos y llenan el medidor de Hype.',
+    '<strong>Palabra Final:</strong> Quien escriba la palabra oculta del cierre gana <strong>+100 × Combo</strong> y avanza a la siguiente canción.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game03-emoji.js
+// ==========================================
+/**
+ * Minijuego 03: Winterfest Emoji Enigma (Chat Summoning & Pairing)
+ * ---------------------------------------------------------------------------
+ * - Cada palabra relevante escrita en #imarixu (sin comandos ! ni /) invoca
+ *   un emoji/reliquia en la órbita del Canvas 60 FPS, enlaza pistas con el
+ *   enigma central y desbloquea letras de la respuesta (+20 pts).
+ * - Escribir la solución exacta resuelve el enigma (+100 pts + bonus rapidez).
+ */
+
+
+
+
+
+const G03_EMOJI_ENIGMAS = [
+  {
+    category: 'Película Clásica',
+    emojis: ['🟢', '🧌', '🎄'],
+    solution: 'EL GRINCH',
+    aliases: ['el grinch', 'grinch'],
+    hint: 'Criatura verde gruñona que roba los regalos en Villa Quién',
+    summons: { verde: '🟢', monstruo: '🧌', arbol: '🎄', regalo: '🎁', regalos: '🎁', perro: '🐶', ladron: '🕵️', cueva: '⛰️' }
+  },
+  {
+    category: 'Película Navideña',
+    emojis: ['👦', '🏠', '😱'],
+    solution: 'SOLO EN CASA',
+    aliases: ['solo en casa', 'mi pobre angelito', 'home alone'],
+    hint: 'Niño olvidado por su familia que defiende su casa con trampas',
+    summons: { nino: '👦', casa: '🏠', trampas: '🪤', ladrones: '🥷', avion: '✈️', kevin: '😱', pizza: '🍕' }
+  },
+  {
+    category: 'Personaje Mágico',
+    emojis: ['🦌', '🔴', '❄️'],
+    solution: 'RODOLFO EL RENO',
+    aliases: ['rodolfo el reno', 'rodolfo', 'rudolph'],
+    hint: 'El reno de nariz roja luminosa que guía el trineo',
+    summons: { reno: '🦌', nariz: '🔴', roja: '🔴', trineo: '🛷', nieve: '❄️', santa: '🎅', luz: '💡' }
+  },
+  {
+    category: 'Película Animada',
+    emojis: ['🚂', '🎟️', '❄️'],
+    solution: 'POLAR EXPRESS',
+    aliases: ['polar express', 'el expreso polar', 'expreso polar'],
+    hint: 'Tren nocturno con billete dorado rumbo al Polo Norte',
+    summons: { tren: '🚂', billete: '🎟️', ticket: '🎟️', polo: '🧭', norte: '❄️', chocolate: '☕', campana: '🔔' }
+  },
+  {
+    category: 'Tradición 6 de Enero',
+    emojis: ['👑', '👑', '🐪'],
+    solution: 'REYES MAGOS',
+    aliases: ['los reyes magos', 'reyes magos', 'reyes'],
+    hint: 'Melchor, Gaspar y Baltasar llegan guiados por la estrella',
+    summons: { corona: '👑', camello: '🐪', camellos: '🐪', oro: '🪙', estrella: '⭐', oriente: '✨', melchor: '👑' }
+  },
+  {
+    category: 'Película de Culto',
+    emojis: ['🎃', '💀', '🎅'],
+    solution: 'PESADILLA ANTES DE NAVIDAD',
+    aliases: ['pesadilla antes de navidad', 'nightmare before christmas', 'jack skellington'],
+    hint: 'Jack Skellington intenta celebrar la Navidad en Halloween',
+    summons: { calabaza: '🎃', calavera: '💀', jack: '💀', halloween: '🎃', santa: '🎅', fantasma: '👻', tim: '🎬' }
+  },
+  {
+    category: 'Símbolo Invernal',
+    emojis: ['❄️', '⛄', '🥕'],
+    solution: 'MUNECO DE NIEVE',
+    aliases: ['muneco de nieve', 'frosty', 'snowman', 'olaf'],
+    hint: 'Tres bolas heladas con sombrero, bufanda y nariz de zanahoria',
+    summons: { nieve: '❄️', zanahoria: '🥕', sombrero: '🎩', bufanda: '🧣', hielo: '🧊', frio: '🥶', invierno: '⛄' }
+  },
+  {
+    category: 'Costumbre Nocturna',
+    emojis: ['🍪', '🥛', '🎅'],
+    solution: 'GALLETAS Y LECHE',
+    aliases: ['galletas y leche', 'leche y galletas', 'galletas con leche', 'galletas'],
+    hint: 'Merienda clásica junto al árbol para Papá Noel',
+    summons: { leche: '🥛', vaso: '🥛', santa: '🎅', chimenea: '🔥', nochebuena: '🌙', horno: '🍪', merienda: '🥛' }
+  },
+  {
+    category: 'Gastronomía Festiva',
+    emojis: ['🍯', '🌰', '🍫'],
+    solution: 'TURRON',
+    aliases: ['turron', 'el turron'],
+    hint: 'Dulce navideño de almendras, miel y chocolate',
+    summons: { miel: '🍯', almendra: '🌰', almendras: '🌰', chocolate: '🍫', dulce: '🍬', jijona: '🍯', postre: '🍰' }
+  },
+  {
+    category: 'Rito de Nochevieja',
+    emojis: ['🍇', '🔔', '🕛'],
+    solution: 'DOCE UVAS',
+    aliases: ['las 12 uvas', '12 uvas', 'doce uvas', 'las doce uvas', 'uvas'],
+    hint: 'Se comen al ritmo de las campanadas a medianoche',
+    summons: { reloj: '🕛', campana: '🔔', campanadas: '🔔', medianoche: '🕛', suerte: '🍀', sol: '☀️', fruta: '🍇' }
+  },
+  {
+    category: 'Planta Tradicional',
+    emojis: ['🌿', '💋', '❤️'],
+    solution: 'MUERDAGO',
+    aliases: ['muerdago', 'el muerdago'],
+    hint: 'Rama con bayas bajo la cual es tradición darse un beso',
+    summons: { planta: '🌿', hoja: '🌿', beso: '💋', amor: '❤️', pareja: '💑', rama: '🌿', puerta: '🚪' }
+  },
+  {
+    category: 'Dulce de Reyes',
+    emojis: ['🍩', '👑', '🫘'],
+    solution: 'ROSCON DE REYES',
+    aliases: ['roscon de reyes', 'roscon', 'el roscon'],
+    hint: 'Bollo con fruta escarchada que esconde un haba y una figura',
+    summons: { bollo: '🍩', corona: '👑', haba: '🫘', nata: '🍦', figura: '🪆', reyes: '👑', sorpresa: '🎁' }
+  },
+  {
+    category: 'Decoración Clásica',
+    emojis: ['🧦', '🍬', '🔥'],
+    solution: 'CALCETIN NAVIDENO',
+    aliases: ['calcetin navideno', 'calcetin de navidad', 'calcetin', 'bota'],
+    hint: 'Colgado en la chimenea para llenarse de caramelos',
+    summons: { chimenea: '🔥', caramelo: '🍬', dulces: '🍬', fuego: '🔥', lana: '🧶', rojo: '🔴', regalos: '🎁' }
+  },
+  {
+    category: 'Vehículo Legendario',
+    emojis: ['🛷', '🦌', '🌌'],
+    solution: 'TRINEO DE SANTA',
+    aliases: ['trineo de santa', 'el trineo', 'trineo', 'trineo magico'],
+    hint: 'Surca el cielo nocturno cargado con millones de regalos',
+    summons: { renos: '🦌', cielo: '🌌', volar: '✨', regalos: '🎁', saco: '🎒', noche: '🌙', santa: '🎅' }
+  },
+  {
+    category: 'Taller Secreto',
+    emojis: ['🧝', '🔨', '🎁'],
+    solution: 'TALLER DE ELFOS',
+    aliases: ['taller de elfos', 'taller de santa', 'elfos', 'duendes'],
+    hint: 'Fábrica mágica en el Polo Norte donde se construyen juguetes',
+    summons: { martillo: '🔨', juguete: '🧸', juguetes: '🧸', fabrica: '🏭', polo: '❄️', regalos: '🎁', santa: '🎅' }
+  }
+];
+
+class Game03WinterfestEmoji extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.totalRounds = 12;
+    this.roundDuration = 22;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._startRound(0);
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.deck = [...G03_EMOJI_ENIGMAS].sort(() => Math.random() - 0.5).slice(0, this.totalRounds);
+    this.roundIdx = 0;
+    this.solvedCount = 0;
+    this.totalScore = 0;
+    this.summonsTotal = 0;
+    this.timeLeft = this.roundDuration;
+    this.phase = 'playing';
+    this.revealedLetters = new Set();
+    this.summonedRelics = []; // { word, emoji, author, angle, dist, pulse }
+    this.summonedWordsSet = new Set();
+    this.playerScores = new Map();
+    this.lasers = [];
+    this.animTime = 0;
+    this._nextTimer = null;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🔮 REGLAS</span>
+          <span>Escribe palabras relacionadas en <strong>#imarixu</strong> para <strong>invocar emojis pista en la órbita</strong> y abrir letras (<strong>+20 pts</strong>), o escribe la solución del enigma (<strong>+100 pts</strong>). ¡Sin comandos!</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ENIGMA</span>
+            <span class="chip-val cyan" data-role="round">1 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">RESUELTOS</span>
+            <span class="chip-val green" data-role="solved">0 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">EMOJIS INVOCADOS</span>
+            <span class="chip-val pink" data-role="summons">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.roundDuration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap" data-role="canvas-wrap"></div>
+
+        <div class="ag-song-board">
+          <div class="ag-board-meta">
+            <span class="ag-pill-cyan" data-role="category-pill">🔮 Categoría</span>
+            <span class="ag-pill-gold" data-role="hint-pill">💡 Pista</span>
+          </div>
+          <div class="ag-letter-slots" data-role="letter-slots"></div>
+          <div class="ag-status-line" data-role="status">🔮 ¡Escribe palabras asociadas para invocar reliquias o resuelve el enigma!</div>
+        </div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-summon-hint"><span>✨</span> Invocar Pista</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-next"><span>⏭</span> Siguiente</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elRound = q('round');
+    this.elSolved = q('solved');
+    this.elSummons = q('summons');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elCategory = q('category-pill');
+    this.elHint = q('hint-pill');
+    this.elSlots = q('letter-slots');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnHint = q('btn-summon-hint');
+    this.btnNext = q('btn-next');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 230,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0a1430');
+    grad.addColorStop(0.55, '#15103a');
+    grad.addColorStop(1, '#090314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const rad = g.createRadialGradient(cx, cy, 12, cx, cy, Math.min(width, height) * 0.48);
+    rad.addColorStop(0, 'rgba(0, 240, 255, 0.22)');
+    rad.addColorStop(0.6, 'rgba(255, 0, 127, 0.08)');
+    rad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = rad;
+    g.beginPath();
+    g.arc(cx, cy, Math.min(width, height) * 0.48, 0, Math.PI * 2);
+    g.fill();
+
+    // Static arcane orbital rings
+    g.strokeStyle = 'rgba(0, 240, 255, 0.16)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(cx, cy, Math.min(width, height) * 0.37, 0, Math.PI * 2);
+    g.stroke();
+
+    this._bgCache = bg;
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnHint, 'click', () => {
+      if (this.phase !== 'playing' || !this.currentEnigma) return;
+      this.audio.playClick();
+      const keys = Object.keys(this.currentEnigma.summons).filter((k) => !this.summonedWordsSet.has(k));
+      if (keys.length > 0) {
+        this._summonRelic(keys[0], this.currentEnigma.summons[keys[0]], 'Streamer');
+      } else {
+        this._unlockRandomLetter();
+      }
+    });
+
+    this.scope.on(this.btnNext, 'click', () => {
+      this.audio.playClick();
+      this._advanceRound();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChat(payload);
+    });
+  }
+
+  _startRound(idx) {
+    this.scope.clearTimeout(this._nextTimer);
+    if (idx >= this.deck.length) {
+      this._finishGame();
+      return;
+    }
+
+    this.roundIdx = idx;
+    this.currentEnigma = this.deck[idx];
+    this.phase = 'playing';
+    this.timeLeft = this.roundDuration;
+    this.revealedLetters.clear();
+    this.summonedRelics = [];
+    this.summonedWordsSet.clear();
+    this.lasers = [];
+
+    // Open spaces & first letter
+    const chars = Array.from(this.currentEnigma.solution);
+    chars.forEach((ch, i) => {
+      if (ch === ' ' || i === 0) this.revealedLetters.add(i);
+    });
+
+    const summonKeys = Object.keys(this.currentEnigma.summons);
+    this.updateChatContext({
+      chatHint: `Invoca pistas (${summonKeys.slice(0, 4).join(', ')}) o escribe la respuesta del enigma.`,
+      keywords: summonKeys.slice(0, 5),
+      simPhrases: [...summonKeys, this.currentEnigma.aliases[0]]
+    });
+
+    if (this.elCategory) this.elCategory.textContent = `🔮 ${this.currentEnigma.category}`;
+    if (this.elHint) this.elHint.textContent = `💡 ${this.currentEnigma.hint}`;
+    if (this.elStatus) this.elStatus.textContent = '🔮 ¡Escribe palabras clave para invocar emojis en la órbita y descifrar el enigma!';
+    this._renderSlots(false);
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _handleChat(payload) {
+    const enigma = this.currentEnigma;
+    if (!enigma) return;
+
+    const validAnswers = [enigma.solution, ...enigma.aliases].map((a) => this.chat.normalizeText(a));
+    if (
+      validAnswers.includes(payload.compactText) ||
+      payload.words.some((w) => validAnswers.includes(w))
+    ) {
+      const bonus = Math.round(this.timeLeft * 2);
+      const pts = 100 + bonus;
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.markChatHit(payload, {
+        matchedWords: payload.words.slice(0, 3),
+        tag: `🏆 ENIGMA +${pts}`,
+        accent: 'gold'
+      });
+      this._solveRound(true, `🎉 ¡${payload.displayName} descifró "${enigma.solution}" (+${pts} pts)!`);
+      return;
+    }
+
+    // Check summonable association words!
+    const matchedKeys = payload.words.filter((w) => Object.prototype.hasOwnProperty.call(enigma.summons, w));
+    if (matchedKeys.length > 0) {
+      let summonedAny = false;
+      matchedKeys.forEach((k) => {
+        if (!this.summonedWordsSet.has(k)) {
+          this._summonRelic(k, enigma.summons[k], payload.displayName);
+          summonedAny = true;
+        }
+      });
+
+      const pts = summonedAny ? 20 : 8;
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.audio.playTone(760, 'triangle', 0.08, 0, 0.3);
+      this.markChatHit(payload, {
+        matchedWords: matchedKeys,
+        tag: `${enigma.summons[matchedKeys[0]]} +${pts}`,
+        accent: 'cyan'
+      });
+      this._updateHUD();
+      this._renderLeaderboard();
+
+      // If all letters were unlocked by relics, solve cooperatively
+      if (this.revealedLetters.size >= enigma.solution.length) {
+        this._solveRound(true, `✨ ¡El chat invocó todas las pistas y reveló "${enigma.solution}"!`);
+      }
+      return;
+    }
+
+    // Check partial match with solution words -> unlock that word
+    const solWords = this.chat.normalizePhrase(enigma.solution).split(' ').filter((w) => w.length >= 3);
+    const wordHit = payload.words.find((w) => solWords.includes(w));
+    if (wordHit) {
+      const unlocked = this._unlockWordInSolution(wordHit);
+      if (unlocked > 0) {
+        this._awardPoints(payload.displayName, payload.userColor, 30);
+        this.audio.playTone(680, 'triangle', 0.08, 0, 0.3);
+        this.markChatHit(payload, {
+          matchedWords: [wordHit],
+          tag: '🔓 PALABRA +30',
+          accent: 'pink'
+        });
+        this._renderSlots(false);
+        this._updateHUD();
+        this._renderLeaderboard();
+        if (this.revealedLetters.size >= enigma.solution.length) {
+          this._solveRound(true, `✨ ¡El chat completó "${enigma.solution}"!`);
+        }
+      }
+    }
+  }
+
+  _summonRelic(word, emoji, author) {
+    this.summonedWordsSet.add(word);
+    this.summonsTotal++;
+    const idx = this.summonedRelics.length;
+    const angle = (idx / 7) * Math.PI * 2;
+    this.summonedRelics.push({
+      word: word.toUpperCase(),
+      emoji,
+      author,
+      angle,
+      scale: 0.1
+    });
+    if (this.summonedRelics.length > (perfManager.isFluid() ? 6 : 10)) {
+      this.summonedRelics.shift();
+    }
+    this.lasers.push({ angle, life: 0.6, maxLife: 0.6 });
+    this._unlockRandomLetter();
+  }
+
+  _unlockRandomLetter() {
+    if (!this.currentEnigma) return;
+    const chars = Array.from(this.currentEnigma.solution);
+    const hidden = [];
+    chars.forEach((ch, i) => {
+      if (ch !== ' ' && !this.revealedLetters.has(i)) hidden.push(i);
+    });
+    if (hidden.length > 0) {
+      const pick = hidden[Math.floor(Math.random() * hidden.length)];
+      this.revealedLetters.add(pick);
+      this._renderSlots(false);
+    }
+  }
+
+  _unlockWordInSolution(targetWord) {
+    if (!this.currentEnigma) return 0;
+    let count = 0;
+    let cursor = 0;
+    this.currentEnigma.solution.split(/(\s+)/).forEach((seg) => {
+      if (this.chat.normalizeWord(seg) === targetWord) {
+        for (let k = 0; k < seg.length; k++) {
+          if (!this.revealedLetters.has(cursor + k)) {
+            this.revealedLetters.add(cursor + k);
+            count++;
+          }
+        }
+      }
+      cursor += seg.length;
+    });
+    return count;
+  }
+
+  _solveRound(solved, msg) {
+    if (this.phase !== 'playing') return;
+    this.phase = 'revealed';
+    Array.from(this.currentEnigma.solution).forEach((_, i) => this.revealedLetters.add(i));
+
+    if (solved) {
+      this.solvedCount++;
+      this.audio.playCorrect();
+      this.confetti.blast(55);
+    } else {
+      this.audio.playWrong();
+    }
+
+    if (this.elStatus) this.elStatus.textContent = msg;
+    this._renderSlots(true);
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    this._nextTimer = this.scope.setTimeout(() => this._advanceRound(), 2600);
+  }
+
+  _advanceRound() {
+    this.scope.clearTimeout(this._nextTimer);
+    if (this.roundIdx + 1 >= this.deck.length) {
+      this._finishGame();
+    } else {
+      this._startRound(this.roundIdx + 1);
+    }
+  }
+
+  _finishGame() {
+    this.phase = 'finished';
+    const top = this._getTopPlayers(1)[0];
+    const winnerName = top ? top.name : 'Chat de #imarixu';
+    if (this.elStatus) {
+      this.elStatus.textContent = `🔮 ¡Fin de Winterfest Emoji! ${this.solvedCount}/${this.totalRounds} enigmas · MVP: ${winnerName}`;
+    }
+    if (this.solvedCount >= Math.ceil(this.totalRounds * 0.45)) {
+      this.triggerVictory({ winner: winnerName, score: this.solvedCount, avgSpeed: '1.0' });
+    }
+  }
+
+  _renderSlots(solved = false) {
+    if (!this.elSlots || !this.currentEnigma) return;
+    let cursor = 0;
+    this.elSlots.innerHTML = this.currentEnigma.solution.split(' ').map((word) => {
+      const tiles = Array.from(word).map((ch) => {
+        const idx = cursor++;
+        const open = solved || this.revealedLetters.has(idx);
+        return `<span class="ag-letter-tile ${open ? 'is-open' : ''} ${solved ? 'is-solved' : ''}">${open ? this.chat.escapeHtml(ch) : ''}</span>`;
+      }).join('');
+      cursor++;
+      return `<span class="ag-word-group">${tiles}</span>`;
+    }).join('');
+  }
+
+  _awardPoints(name, color, pts) {
+    this.totalScore += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _getTopPlayers(limit = 4) {
+    return Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  _updateHUD() {
+    if (this.elRound) this.elRound.textContent = `${this.roundIdx + 1} / ${this.totalRounds}`;
+    if (this.elSolved) this.elSolved.textContent = `${this.solvedCount} / ${this.totalRounds}`;
+    if (this.elSummons) this.elSummons.textContent = String(this.summonsTotal);
+    if (this.elScore) this.elScore.textContent = String(this.totalScore);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = this._getTopPlayers(4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🔮 Marcador: ¡escribe palabras para invocar emojis!</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const pct = (this.timeLeft / this.roundDuration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 28);
+      }
+      if (this.timeLeft <= 0) {
+        this._solveRound(false, `⏰ ¡Tiempo agotado! El enigma era "${this.currentEnigma.solution}".`);
+      }
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const orbitRx = Math.min(width * 0.36, 220);
+    const orbitRy = Math.min(height * 0.37, 86);
+
+    // Draw summon pairing lasers
+    for (let i = this.lasers.length - 1; i >= 0; i--) {
+      const l = this.lasers[i];
+      l.life -= dt;
+      if (l.life <= 0) {
+        this.lasers.splice(i, 1);
+        continue;
+      }
+      const rx = cx + Math.cos(l.angle + this.animTime * 0.65) * orbitRx;
+      const ry = cy + Math.sin(l.angle + this.animTime * 0.65) * orbitRy;
+      ctx.globalAlpha = l.life / l.maxLife;
+      ctx.strokeStyle = '#ffe600';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Draw central core emojis of the enigma
+    if (this.currentEnigma) {
+      const list = this.currentEnigma.emojis;
+      const spacing = 62;
+      const startX = cx - ((list.length - 1) * spacing) * 0.5;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '46px sans-serif';
+      list.forEach((em, idx) => {
+        const bob = Math.sin(this.animTime * 2.6 + idx * 1.1) * 5;
+        ctx.fillText(em, startX + idx * spacing, cy + bob);
+      });
+    }
+
+    // Draw summoned chat relic emojis orbiting around the enigma
+    for (let i = 0; i < this.summonedRelics.length; i++) {
+      const r = this.summonedRelics[i];
+      r.scale = Math.min(1, r.scale + dt * 4.5);
+      const a = r.angle + this.animTime * 0.65;
+      const rx = cx + Math.cos(a) * orbitRx;
+      const ry = cy + Math.sin(a) * orbitRy;
+
+      ctx.fillStyle = 'rgba(18, 9, 38, 0.88)';
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 22 * r.scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `${Math.round(22 * r.scale)}px sans-serif`;
+      ctx.fillText(r.emoji, rx, ry + 1);
+
+      ctx.font = '700 10px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffe600';
+      ctx.fillText(r.word, rx, ry + 30);
+    }
+  }
+
+  reset() {
+    this.scope.clearTimeout(this._nextTimer);
+    this._resetState();
+    this._startRound(0);
+  }
+}
+
+gameRegistry.register('game-03', Game03WinterfestEmoji, {
+  implemented: true,
+  description: 'Cada palabra relevante del chat invoca emojis pista en órbita, desbloquea letras y ayuda a descifrar el enigma.',
+  chatHint: 'Escribe palabras relacionadas para invocar emojis pista (+20) o acierta la solución del enigma (+100).',
+  instructions: [
+    '<strong>Invoca Reliquias con el Chat:</strong> Cada palabra relacionada que escriba <strong>#imarixu</strong> invoca un emoji en la órbita del Canvas y abre una letra (+20 pts).',
+    '<strong>Resuelve el Enigma:</strong> Quien escriba la película, personaje o tradición exacta suma <strong>+100 pts + bonus de velocidad</strong>.',
+    '<strong>Sin Comandos:</strong> Solo palabras normales en el chat para competir por el Top 4 en directo.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game04-grinch.js
+// ==========================================
+/**
+ * Minijuego 04: El Gran Atraco del Grinch (Vault Heist en Canvas 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - El chat de #imarixu coordina un atraco navideño con palabras normales
+ *   (sin comandos ! ni /):
+ *   * Palabras de BOTÍN/ABRIR (abrir, caja, botin, llave, oro, tesoro, regalo):
+ *     fuerzan las cajas fuertes navideñas antes de que acabe el tiempo.
+ *   * Palabras de SIGILO/ALARMA (sigilo, silencio, distraer, humo, apagar,
+ *     cortar, sombra, hackear): reducen la alarma láser y desbloquean cierres.
+ *   * Palabras de FUGA (turbo, trineo, fuga): aceleran el golpe con bonus.
+ */
+
+
+
+
+
+const G04_LOOT_WORDS = new Set([
+  'abrir', 'caja', 'cajas', 'botin', 'regalo', 'regalos', 'oro', 'llave',
+  'forzar', 'tesoro', 'cofre', 'saquear', 'robar', 'boveda', 'diamante'
+]);
+
+const G04_STEALTH_WORDS = new Set([
+  'sigilo', 'silencio', 'distraer', 'humo', 'apagar', 'cortar',
+  'sombra', 'esconder', 'calma', 'hackear', 'desactivar', 'alarma', 'laser'
+]);
+
+const G04_ESCAPE_WORDS = new Set([
+  'trineo', 'turbo', 'correr', 'escape', 'fuga', 'rapido'
+]);
+
+const G04_VAULT_TIERS = [
+  { name: 'Caja Festiva', icon: '🎁', color: '#00f0ff', loot: 150 },
+  { name: 'Bóveda Neón', icon: '💎', color: '#ff007f', loot: 250 },
+  { name: 'Cofre Dorado', icon: '👑', color: '#ffe600', loot: 400 }
+];
+
+class Game04AtracoGrinch extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 75;
+    this.targetSafes = 6;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.alarm = 12; // 0..100
+    this.lockdownTimer = 0;
+    this.stealthSmokeTimer = 0;
+    this.safesOpened = 0;
+    this.totalLoot = 0;
+    this.activeSafeIdx = 0;
+    this.safes = [0, 1, 2].map((slot) => this._makeSafe(slot));
+    this.playerScores = new Map();
+    this.fx = [];
+    this.grinchX = 0.5;
+    this.targetGrinchX = 0.22;
+    this.animTime = 0;
+  }
+
+  _makeSafe(slot) {
+    const tier = G04_VAULT_TIERS[Math.min(G04_VAULT_TIERS.length - 1, Math.floor((this.safesOpened + slot) / 2))];
+    return {
+      slot,
+      name: tier.name,
+      icon: tier.icon,
+      color: tier.color,
+      loot: tier.loot,
+      progress: 0, // 0..100
+      shake: 0,
+      flash: 0
+    };
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🚨 REGLAS</span>
+          <span>Abre <strong>${this.targetSafes} cajas</strong> antes de que acabe el tiempo: escribe <strong>abrir / caja / llave / botin</strong> para forzar cajas y <strong>sigilo / humo / distraer / apagar</strong> para frenar las alarmas láser.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">CAJAS ABIERTAS</span>
+            <span class="chip-val green" data-role="safes">0 / ${this.targetSafes}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ALARMA LÁSER</span>
+            <span class="chip-val pink" data-role="alarm">12%</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">BOTÍN TOTAL</span>
+            <span class="chip-val gold" data-role="loot">$0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val cyan" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-alarm-meter-wrap">
+          <span class="ag-meter-label" data-role="alarm-label">🛡️ SIGILO ACTIVO · LÁSERES CONTROLADOS</span>
+          <div class="ag-timer-bar ag-alarm-bar"><div class="ag-alarm-fill" data-role="alarm-fill" style="width: 12%"></div></div>
+        </div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🥷 ¡Atraco en marcha! Escribe "abrir", "llave" o "sigilo", "humo" en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-crack"><span>🔓</span> Forzar Caja</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-smoke"><span>🌫️</span> Humo Sigilo</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elSafes = q('safes');
+    this.elAlarm = q('alarm');
+    this.elAlarmLabel = q('alarm-label');
+    this.elAlarmFill = q('alarm-fill');
+    this.elLoot = q('loot');
+    this.elTimer = q('timer');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnCrack = q('btn-crack');
+    this.btnSmoke = q('btn-smoke');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 300,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0d0720');
+    grad.addColorStop(0.65, '#190c30');
+    grad.addColorStop(1, '#080412');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Vault floor metal grid
+    const floorY = height * 0.72;
+    g.fillStyle = 'rgba(0, 240, 255, 0.06)';
+    g.fillRect(0, floorY, width, height - floorY);
+    g.strokeStyle = 'rgba(255, 0, 127, 0.28)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(0, floorY);
+    g.lineTo(width, floorY);
+    g.stroke();
+
+    // Vault wall security stripes
+    g.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = 32; x < width; x += 64) {
+      g.moveTo(x, 0);
+      g.lineTo(x, floorY);
+    }
+    g.stroke();
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Botín: abrir, caja, llave, oro · Sigilo/Alarmas: sigilo, humo, distraer, apagar.',
+      keywords: ['abrir', 'llave', 'botin', 'sigilo', 'humo', 'distraer'],
+      simPhrases: ['abrir caja', 'sigilo', 'llave oro', 'humo distraer', 'apagar alarma', 'botin regalo', 'turbo trineo']
+    });
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnCrack, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._applyLootAction('Tú (Streamer)', '#ffd700', 'abrir', null);
+    });
+
+    this.scope.on(this.btnSmoke, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._applyStealthAction('Tú (Streamer)', '#00f0ff', 'humo', null);
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      const stealthWord = payload.words.find((w) => G04_STEALTH_WORDS.has(w));
+      const lootWord = payload.words.find((w) => G04_LOOT_WORDS.has(w));
+      const escapeWord = payload.words.find((w) => G04_ESCAPE_WORDS.has(w));
+
+      if (stealthWord) {
+        this._applyStealthAction(payload.displayName, payload.userColor, stealthWord, payload);
+      } else if (lootWord) {
+        this._applyLootAction(payload.displayName, payload.userColor, lootWord, payload);
+      } else if (escapeWord) {
+        this._applyEscapeBoost(payload.displayName, payload.userColor, escapeWord, payload);
+      }
+    });
+  }
+
+  _applyStealthAction(user, color, word, payload) {
+    this.alarm = Math.max(0, this.alarm - 18);
+    this.stealthSmokeTimer = Math.min(6, this.stealthSmokeTimer + 3.2);
+    if (this.lockdownTimer > 0) {
+      this.lockdownTimer = 0;
+      if (this.elStatus) this.elStatus.textContent = `🥷 ¡${user} desactivó el bloqueo con "${word}"! ¡Seguid abriendo cajas!`;
+    } else if (this.elStatus) {
+      this.elStatus.textContent = `🌫️ ${user} distrajo las alarmas con "${word}" (-18% alerta · Humo activo).`;
+    }
+
+    const pts = 25;
+    this._awardPoints(user, color, pts);
+    this.audio.playTone(520, 'sine', 0.09, 0, 0.28);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [word], tag: '🥷 SIGILO -18%', accent: 'cyan' });
+    }
+    this._spawnFx(`🌫️ ${word.toUpperCase()}`, '#00f0ff', 0.5);
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _applyLootAction(user, color, word, payload) {
+    if (this.lockdownTimer > 0) {
+      this._spawnFx('🚨 BLOQUEO: USA SIGILO', '#ff1e42', 0.5);
+      if (payload) {
+        this.markChatHit(payload, { matchedWords: [word], tag: '🚨 ALARMA', accent: 'pink' });
+      }
+      return;
+    }
+
+    const safe = this.safes[this.activeSafeIdx];
+    const power = this.stealthSmokeTimer > 0 ? 28 : 22;
+    safe.progress = Math.min(100, safe.progress + power);
+    safe.shake = 0.25;
+    safe.flash = 0.3;
+    this.targetGrinchX = 0.22 + this.activeSafeIdx * 0.28;
+
+    // Opening generates alarm noise unless covered by stealth smoke
+    if (this.stealthSmokeTimer <= 0) {
+      this.alarm = Math.min(100, this.alarm + 6);
+    }
+
+    if (safe.progress >= 100) {
+      this.safesOpened++;
+      const jackpot = safe.loot;
+      this.totalLoot += jackpot;
+      this._awardPoints(user, color, 120);
+      this.audio.playCorrect();
+      this.confetti.blast(45);
+      if (payload) {
+        this.markChatHit(payload, { matchedWords: [word], tag: `💰 +$${jackpot}`, accent: 'gold' });
+      }
+      this._spawnFx(`💰 ${safe.icon} +$${jackpot}!`, '#ffe600', this.targetGrinchX);
+      if (this.elStatus) {
+        this.elStatus.textContent = `💎 ¡${user} abrió ${safe.name} (+$${jackpot})! Lleváis ${this.safesOpened}/${this.targetSafes} cajas.`;
+      }
+
+      // Replace safe with new vault & move target to next slot
+      this.safes[this.activeSafeIdx] = this._makeSafe(this.activeSafeIdx);
+      this.activeSafeIdx = (this.activeSafeIdx + 1) % this.safes.length;
+
+      if (this.safesOpened >= this.targetSafes) {
+        this._finishHeist(true);
+      }
+    } else {
+      this._awardPoints(user, color, 20);
+      this.audio.playTone(760, 'triangle', 0.07, 0, 0.25);
+      if (payload) {
+        this.markChatHit(payload, { matchedWords: [word], tag: `🔓 ${Math.round(safe.progress)}%`, accent: 'gold' });
+      }
+      this._spawnFx(`🔓 +${power}%`, safe.color, this.targetGrinchX);
+    }
+
+    if (this.alarm >= 100) {
+      this._triggerLockdown();
+    }
+
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _applyEscapeBoost(user, color, word, payload) {
+    if (this.lockdownTimer > 0) return;
+    const safe = this.safes[this.activeSafeIdx];
+    safe.progress = Math.min(99, safe.progress + 14);
+    safe.flash = 0.25;
+    this.timeLeft = Math.min(this.duration, this.timeLeft + 1.5);
+    this._awardPoints(user, color, 15);
+    this.audio.playTone(880, 'triangle', 0.07, 0, 0.22);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [word], tag: '⚡ TURBO +1.5s', accent: 'pink' });
+    }
+    this._spawnFx(`⚡ ${word.toUpperCase()}`, '#ff007f', 0.22 + this.activeSafeIdx * 0.28);
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _triggerLockdown() {
+    this.lockdownTimer = 5.5;
+    this.alarm = 100;
+    this.audio.playWrong();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🚨 ¡ALARMA DISPARADA! Escribid "sigilo", "humo" o "apagar" en #imarixu para cortar el bloqueo.';
+    }
+  }
+
+  _finishHeist(won) {
+    if (this.phase !== 'playing') return;
+    this.phase = won ? 'won' : 'lost';
+    const top = this._getTopPlayers(1)[0];
+    const mvp = top ? top.name : 'Banda de #imarixu';
+
+    if (won) {
+      if (this.elStatus) {
+        this.elStatus.textContent = `👑 ¡ATRACO COMPLETADO! ${this.safesOpened} cajas saqueadas ($${this.totalLoot}) · MVP: ${mvp}`;
+      }
+      this.triggerVictory({ winner: mvp, score: this.safesOpened, avgSpeed: '0.9' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) {
+        this.elStatus.textContent = `⏰ ¡Llegó la policía de Leonida! Abristeis ${this.safesOpened}/${this.targetSafes} cajas ($${this.totalLoot}). Pulsa Reiniciar.`;
+      }
+    }
+  }
+
+  _awardPoints(name, color, pts) {
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _getTopPlayers(limit = 4) {
+    return Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  _updateHUD() {
+    if (this.elSafes) this.elSafes.textContent = `${this.safesOpened} / ${this.targetSafes}`;
+    if (this.elAlarm) this.elAlarm.textContent = `${Math.round(this.alarm)}%`;
+    if (this.elLoot) this.elLoot.textContent = `$${this.totalLoot}`;
+    if (this.elAlarmFill) {
+      this.elAlarmFill.style.width = `${Math.min(100, Math.max(0, this.alarm))}%`;
+      this.elAlarmFill.classList.toggle('is-danger', this.alarm >= 70);
+    }
+    if (this.elAlarmLabel) {
+      if (this.lockdownTimer > 0) {
+        this.elAlarmLabel.textContent = `🚨 BLOQUEO ACTIVO (${this.lockdownTimer.toFixed(1)}s) — ¡ESCRIBE SIGILO / HUMO!`;
+      } else if (this.stealthSmokeTimer > 0) {
+        this.elAlarmLabel.textContent = `🌫️ CORTINA DE HUMO (${this.stealthSmokeTimer.toFixed(1)}s) — ¡SIN RUIDO DE ALARMA!`;
+      } else {
+        this.elAlarmLabel.textContent = this.alarm >= 70
+          ? '⚠️ ALERTA ALTA — ¡DISTRÁELOS CON SIGILO / APAGAR!'
+          : '🛡️ SIGILO CONTROLADO · LÁSERES EN PATRULLA';
+      }
+    }
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = this._getTopPlayers(4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🥷 Banda en vivo: escribe abrir, llave o sigilo...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _spawnFx(text, color, normX) {
+    const maxFx = perfManager.isFluid() ? 10 : 24;
+    if (this.fx.length >= maxFx) this.fx.shift();
+    this.fx.push({
+      text,
+      color,
+      normX,
+      yOffset: 0,
+      life: 1.5,
+      maxLife: 1.5
+    });
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+
+      if (this.stealthSmokeTimer > 0) {
+        this.stealthSmokeTimer = Math.max(0, this.stealthSmokeTimer - dt);
+      } else if (this.lockdownTimer <= 0) {
+        // Gentle passive laser sweep tension
+        this.alarm = Math.min(100, this.alarm + dt * 2.1);
+        if (this.alarm >= 100) this._triggerLockdown();
+      }
+
+      if (this.lockdownTimer > 0) {
+        this.lockdownTimer = Math.max(0, this.lockdownTimer - dt);
+        if (this.lockdownTimer === 0) {
+          this.alarm = 55;
+        }
+      }
+
+      if (this.timeLeft <= 0) {
+        this._finishHeist(false);
+      }
+
+      this._updateHUD();
+    }
+
+    this.grinchX += (this.targetGrinchX - this.grinchX) * Math.min(1, dt * 6);
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const floorY = height * 0.72;
+
+    // 1. Security Laser Beams (dimmed during Stealth Smoke, red pulsing during Lockdown)
+    const laserAlpha = this.stealthSmokeTimer > 0 ? 0.14 : (this.lockdownTimer > 0 ? 0.85 : 0.45);
+    const sweepSpeed = 1.2 + (this.alarm / 100) * 2.2;
+    ctx.lineWidth = this.lockdownTimer > 0 ? 3.5 : 2;
+    for (let i = 0; i < 2; i++) {
+      const originX = i === 0 ? 26 : width - 26;
+      const targetX = width * (0.5 + Math.sin(this.animTime * sweepSpeed + i * 2.4) * 0.44);
+      ctx.strokeStyle = i === 0 ? `rgba(255, 30, 66, ${laserAlpha})` : `rgba(0, 170, 255, ${laserAlpha})`;
+      ctx.beginPath();
+      ctx.moveTo(originX, 14);
+      ctx.lineTo(targetX, floorY + 20);
+      ctx.stroke();
+    }
+
+    // Stealth smoke haze overlay
+    if (this.stealthSmokeTimer > 0) {
+      ctx.fillStyle = 'rgba(0, 240, 255, 0.08)';
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // 2. Draw 3 Christmas Vault Safes
+    for (let i = 0; i < this.safes.length; i++) {
+      const s = this.safes[i];
+      if (s.shake > 0) s.shake = Math.max(0, s.shake - dt);
+      if (s.flash > 0) s.flash = Math.max(0, s.flash - dt);
+
+      const isTarget = i === this.activeSafeIdx;
+      const sx = width * (0.22 + i * 0.28) + (s.shake > 0 ? Math.sin(this.animTime * 50) * 4 : 0);
+      const sy = floorY - 56;
+      const boxW = Math.min(132, width * 0.22);
+      const boxH = 92;
+
+      // Safe chassis
+      ctx.fillStyle = s.flash > 0 ? 'rgba(255, 230, 0, 0.28)' : 'rgba(18, 9, 36, 0.94)';
+      ctx.strokeStyle = isTarget ? s.color : 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = isTarget ? 3.2 : 1.5;
+      ctx.beginPath();
+      ctx.roundRect(sx - boxW * 0.5, sy - boxH * 0.5, boxW, boxH, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      // Active target marker
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (isTarget) {
+        ctx.font = '700 11px "Rajdhani", sans-serif';
+        ctx.fillStyle = '#ffe600';
+        ctx.fillText('▼ OBJETIVO ACTIVO ▼', sx, sy - boxH * 0.5 - 12);
+      }
+
+      // Safe icon & progress arc
+      ctx.font = '32px sans-serif';
+      ctx.fillText(s.icon, sx, sy - 6);
+
+      // Lock progress bar inside safe
+      const barW = boxW - 24;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillRect(sx - barW * 0.5, sy + 24, barW, 10);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(sx - barW * 0.5, sy + 24, barW * (s.progress / 100), 10);
+
+      ctx.font = '700 11px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${s.name} · ${Math.round(s.progress)}%`, sx, sy + boxH * 0.5 + 14);
+    }
+
+    // 3. Sneaky Grinch Character moving to active safe
+    const gx = width * this.grinchX;
+    const gy = floorY + 34 + Math.sin(this.animTime * 6) * 3;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '34px sans-serif';
+    ctx.fillText(this.stealthSmokeTimer > 0 ? '🥷' : '🧌', gx, gy);
+
+    // 4. Floating chat action FX
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      f.life -= dt;
+      if (f.life <= 0) {
+        this.fx.splice(i, 1);
+        continue;
+      }
+      f.yOffset += dt * 46;
+      ctx.globalAlpha = Math.max(0, f.life / f.maxLife);
+      ctx.font = '700 16px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, width * f.normX, floorY - 88 - f.yOffset);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🥷 ¡Nuevo atraco! Escribe "abrir", "llave" o "sigilo", "humo" en #imarixu.';
+    }
+  }
+}
+
+gameRegistry.register('game-04', Game04AtracoGrinch, {
+  implemented: true,
+  description: 'Atraco cooperativo en bóveda Canvas: el chat escribe palabras de botín para abrir cajas y sigilo para frenar alarmas.',
+  chatHint: 'Abrir cajas: abrir, caja, llave, oro · Alarmas: sigilo, humo, distraer, apagar.',
+  keywords: ['abrir', 'llave', 'botin', 'sigilo', 'humo', 'distraer'],
+  instructions: [
+    '<strong>Abre 6 Cajas antes del tiempo límite:</strong> Escribe <em>abrir, caja, llave, botin, oro</em> en <strong>#imarixu</strong> para forzar la bóveda activa.',
+    '<strong>Controla la Alarma Láser:</strong> Si la alerta sube, escribe <em>sigilo, humo, silencio, distraer, apagar</em> para enfriar los láseres y crear cortina de humo.',
+    '<strong>Sin Comandos:</strong> Todo funciona con palabras normales del chat y marcador de banda en directo.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game05-anagrama.js
+// ==========================================
+/**
+ * Minijuego 05: Twitch Anagrama (Neon Letter Forge en Canvas 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Las palabras normales que llegan de #imarixu (sin comandos ! ni /)
+ *   van encajando/descifrando piezas y letras de la palabra desordenada
+ *   en el tablero Canvas (+15 pts por pieza), o resuelven el anagrama
+ *   completo al instante (+100 pts + bonus de velocidad).
+ */
+
+
+
+
+
+const G05_ANAGRAMS = [
+  { word: 'RENO', hint: 'Cuadrúpedo volador que tira del trineo de Santa', aliases: ['el reno', 'renos'], sparks: ['reo', 'no', 'reno'] },
+  { word: 'NIEVE', hint: 'Manto blanco helado que cae sobre Vice City', aliases: ['la nieve'], sparks: ['ve', 'ven', 'nieve'] },
+  { word: 'TRINEO', hint: 'Vehículo mágico rojo que surca el cielo nocturno', aliases: ['el trineo'], sparks: ['tren', 'rio', 'trio', 'trineo'] },
+  { word: 'TURRON', hint: 'Dulce clásico navideño de almendra y miel', aliases: ['el turron'], sparks: ['oro', 'ron', 'turron'] },
+  { word: 'REGALO', hint: 'Paquete con lazo brillante bajo el árbol', aliases: ['el regalo', 'regalos'], sparks: ['algo', 'lago', 'regalo'] },
+  { word: 'CAMPANAS', hint: 'Repican con alegría en los villancicos', aliases: ['campana', 'las campanas'], sparks: ['cama', 'pan', 'casa', 'campanas'] },
+  { word: 'ESTRELLA', hint: 'Brilla en lo más alto del árbol de Navidad', aliases: ['la estrella'], sparks: ['tres', 'sal', 'estrella'] },
+  { word: 'MUERDAGO', hint: 'Planta bajo la que es tradición darse un beso', aliases: ['el muerdago'], sparks: ['mar', 'dardo', 'muerdago'] },
+  { word: 'BASTON', hint: 'Caramelo rayado blanco y rojo con forma curva', aliases: ['el baston'], sparks: ['son', 'bota', 'baston'] },
+  { word: 'POLVORON', hint: 'Dulce de canela que se deshace al morderlo', aliases: ['el polvoron'], sparks: ['polvo', 'oro', 'polvoron'] },
+  { word: 'CHIMENEA', hint: 'Por donde baja Papá Noel al salón', aliases: ['la chimenea'], sparks: ['cima', 'mina', 'chimenea'] },
+  { word: 'ZAMBOMBA', hint: 'Instrumento tradicional navideño de percusión', aliases: ['la zambomba'], sparks: ['bomba', 'amo', 'zambomba'] },
+  { word: 'BELEN', hint: 'Portal navideño con el pesebre y pastorcillos', aliases: ['el belen'], sparks: ['lee', 'ben', 'belen'] },
+  { word: 'GUIRNALDA', hint: 'Cadena luminosa que decora paredes y árboles', aliases: ['la guirnalda'], sparks: ['guia', 'luna', 'guirnalda'] },
+  { word: 'NOCHEBUENA', hint: 'Cena mágica del 24 de diciembre', aliases: ['la nochebuena'], sparks: ['noche', 'buena', 'nochebuena'] },
+  { word: 'NOCHEVIEJA', hint: 'Fiesta del 31 de diciembre con las 12 uvas', aliases: ['la nochevieja'], sparks: ['noche', 'vieja', 'nochevieja'] },
+  { word: 'MAZAPAN', hint: 'Figurita horneada de almendra molida y azúcar', aliases: ['el mazapan'], sparks: ['pan', 'mapa', 'mazapan'] },
+  { word: 'VICECITY', hint: 'Metrópolis de neones, palmeras y fiesta en Leonida', aliases: ['vice city', 'leonida'], sparks: ['vice', 'city', 'vicecity'] },
+  { word: 'CHOCOLATE', hint: 'Bebida caliente perfecta junto a la chimenea', aliases: ['el chocolate'], sparks: ['coco', 'cola', 'chocolate'] },
+  { word: 'VILLANCICO', hint: 'Canción alegre cantada en familia en Navidad', aliases: ['el villancico'], sparks: ['villa', 'canto', 'villancico'] }
+];
+
+class Game05TwitchAnagrama extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.totalRounds = 12;
+    this.roundDuration = 22;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._startRound(0);
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.deck = [...G05_ANAGRAMS].sort(() => Math.random() - 0.5).slice(0, this.totalRounds);
+    this.roundIdx = 0;
+    this.solvedCount = 0;
+    this.forgedPieces = 0;
+    this.totalScore = 0;
+    this.timeLeft = this.roundDuration;
+    this.phase = 'playing';
+    this.tiles = []; // { id, char, targetIdx, solved, x, y, tx, ty, color }
+    this.beams = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+    this._nextTimer = null;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🔤 REGLAS</span>
+          <span>Escribe palabras en <strong>#imarixu</strong> (sin comandos): cualquier palabra con letras compatibles <strong>forja y encaja piezas</strong> del anagrama (<strong>+15 pts/pieza</strong>), y la palabra exacta resuelve la ronda (<strong>+100 pts</strong>).</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ANAGRAMA</span>
+            <span class="chip-val cyan" data-role="round">1 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">RESUELTOS</span>
+            <span class="chip-val green" data-role="solved">0 / ${this.totalRounds}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PIEZAS FORJADAS</span>
+            <span class="chip-val pink" data-role="pieces">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.roundDuration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-song-board ag-compact-board">
+          <div class="ag-board-meta">
+            <span class="ag-pill-pink" data-role="len-pill">🔤 6 LETRAS</span>
+            <span class="ag-pill-gold" data-role="hint-pill">💡 Pista</span>
+          </div>
+          <div class="ag-status-line" data-role="status">🔤 ¡Escribe palabras en #imarixu para forjar piezas o descifra el anagrama!</div>
+        </div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-purple" data-role="btn-shuffle"><span>🔀</span> Mezclar</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-forge"><span>✨</span> Forjar Pieza</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-next"><span>⏭</span> Siguiente</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elRound = q('round');
+    this.elSolved = q('solved');
+    this.elPieces = q('pieces');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elLen = q('len-pill');
+    this.elHint = q('hint-pill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnShuffle = q('btn-shuffle');
+    this.btnForge = q('btn-forge');
+    this.btnNext = q('btn-next');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 270,
+      alpha: false,
+      onResize: ({ width, height }) => {
+        this._bakeBg(width, height);
+        this._layoutTiles();
+      }
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#16062c');
+    grad.addColorStop(0.55, '#240b40');
+    grad.addColorStop(1, '#090314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Subtle divider between Scrambled Pool (top) and Solved Forge (bottom)
+    const midY = height * 0.5;
+    g.strokeStyle = 'rgba(0, 240, 255, 0.22)';
+    g.setLineDash([8, 8]);
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(24, midY);
+    g.lineTo(width - 24, midY);
+    g.stroke();
+    g.setLineDash([]);
+
+    this._bgCache = bg;
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnShuffle, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._shuffleUnsolvedTiles();
+    });
+
+    this.scope.on(this.btnForge, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      const locked = this.tiles.find((t) => !t.solved);
+      if (locked) {
+        this._snapTile(locked, '#00f0ff');
+        this._checkCooperativeComplete();
+      }
+    });
+
+    this.scope.on(this.btnNext, 'click', () => {
+      this.audio.playClick();
+      this._advanceRound();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatWord(payload);
+    });
+  }
+
+  _startRound(idx) {
+    this.scope.clearTimeout(this._nextTimer);
+    if (idx >= this.deck.length) {
+      this._finishGame();
+      return;
+    }
+
+    this.roundIdx = idx;
+    this.currentItem = this.deck[idx];
+    this.phase = 'playing';
+    this.timeLeft = this.roundDuration;
+    this.beams = [];
+
+    const chars = Array.from(this.currentItem.word);
+    const shuffledOrder = chars.map((_, i) => i);
+    // Guarantee scrambled order differs from solved order
+    for (let attempt = 0; attempt < 6; attempt++) {
+      shuffledOrder.sort(() => Math.random() - 0.5);
+      if (shuffledOrder.some((v, i) => v !== i)) break;
+    }
+
+    this.tiles = chars.map((char, targetIdx) => ({
+      char,
+      targetIdx,
+      poolSlot: shuffledOrder.indexOf(targetIdx),
+      solved: false,
+      x: 100,
+      y: 60,
+      tx: 100,
+      ty: 60,
+      flash: 0
+    }));
+
+    this._layoutTiles(true);
+
+    this.updateChatContext({
+      chatHint: `Escribe palabras con estas letras (${this.currentItem.sparks.slice(0, 2).join(', ')}) para encajar piezas o resuelve el anagrama.`,
+      keywords: this.currentItem.sparks.slice(0, 3),
+      simPhrases: [...this.currentItem.sparks, this.currentItem.word.toLowerCase()]
+    });
+
+    if (this.elLen) this.elLen.textContent = `🔤 ${chars.length} LETRAS`;
+    if (this.elHint) this.elHint.textContent = `💡 ${this.currentItem.hint}`;
+    if (this.elStatus) this.elStatus.textContent = '🔤 ¡Escribe palabras en el chat para encajar letras o descifra la palabra completa!';
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _layoutTiles(snapInstant = false) {
+    if (!this.canvasCtrl || this.tiles.length === 0) return;
+    const { width, height } = this.canvasCtrl.getSize();
+    const n = this.tiles.length;
+    const maxTileW = Math.min(54, Math.floor((width - 56) / Math.max(4, n) - 8));
+    this.tileSize = Math.max(32, maxTileW);
+    const gap = 8;
+    const totalW = n * this.tileSize + (n - 1) * gap;
+    const startX = (width - totalW) * 0.5 + this.tileSize * 0.5;
+    const poolY = height * 0.27;
+    const forgeY = height * 0.74;
+
+    this.forgeSlots = [];
+    for (let i = 0; i < n; i++) {
+      this.forgeSlots.push({ x: startX + i * (this.tileSize + gap), y: forgeY });
+    }
+
+    this.tiles.forEach((t) => {
+      if (t.solved) {
+        t.tx = startX + t.targetIdx * (this.tileSize + gap);
+        t.ty = forgeY;
+      } else {
+        t.tx = startX + t.poolSlot * (this.tileSize + gap);
+        t.ty = poolY;
+      }
+      if (snapInstant) {
+        t.x = t.tx;
+        t.y = t.ty;
+      }
+    });
+  }
+
+  _shuffleUnsolvedTiles() {
+    const unsolved = this.tiles.filter((t) => !t.solved);
+    const slots = unsolved.map((t) => t.poolSlot).sort(() => Math.random() - 0.5);
+    unsolved.forEach((t, i) => { t.poolSlot = slots[i]; });
+    this._layoutTiles(false);
+  }
+
+  _handleChatWord(payload) {
+    const item = this.currentItem;
+    if (!item) return;
+
+    const targetNorm = this.chat.normalizeText(item.word);
+    const validAnswers = [targetNorm, ...(item.aliases || []).map((a) => this.chat.normalizeText(a))];
+
+    // 1. Exact solved anagram!
+    if (validAnswers.includes(payload.compactText) || payload.words.some((w) => validAnswers.includes(w))) {
+      const bonus = Math.round(this.timeLeft * 2);
+      const pts = 100 + bonus;
+      this.tiles.forEach((t) => {
+        if (!t.solved) this._snapTile(t, '#ffe600');
+      });
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.markChatHit(payload, {
+        matchedWords: payload.words.slice(0, 2),
+        tag: `⚡ RESUELTO +${pts}`,
+        accent: 'gold'
+      });
+      this._completeRound(true, `⚡ ¡${payload.displayName} descifró "${item.word}" (+${pts} pts)!`);
+      return;
+    }
+
+    // 2. Progressive piece forging: match letters from chat word into unsolved slots (max 2 per message)
+    const candidate = payload.primaryWord.toUpperCase();
+    if (candidate.length < 2) return;
+
+    const forgedNow = [];
+    const availableChars = Array.from(candidate);
+
+    // First pass: exact positional matches with unsolved slots
+    for (let i = 0; i < this.tiles.length && forgedNow.length < 2; i++) {
+      const t = this.tiles[i];
+      if (!t.solved && candidate[i] === t.char) {
+        this._snapTile(t, '#00f0ff');
+        forgedNow.push(t.char);
+        const removeIdx = availableChars.indexOf(t.char);
+        if (removeIdx !== -1) availableChars.splice(removeIdx, 1);
+      }
+    }
+
+    // Second pass: shared letter pieces (requires at least 2 letters matching the word to avoid random noise)
+    if (forgedNow.length === 0) {
+      const unsolved = this.tiles.filter((t) => !t.solved);
+      const matchedTiles = [];
+      const tempChars = [...availableChars];
+      for (const t of unsolved) {
+        const idx = tempChars.indexOf(t.char);
+        if (idx !== -1) {
+          matchedTiles.push(t);
+          tempChars.splice(idx, 1);
+        }
+      }
+      if (matchedTiles.length >= 2) {
+        const pickCount = Math.min(2, matchedTiles.length);
+        for (let k = 0; k < pickCount; k++) {
+          this._snapTile(matchedTiles[k], '#ff007f');
+          forgedNow.push(matchedTiles[k].char);
+        }
+      }
+    }
+
+    if (forgedNow.length > 0) {
+      const pts = forgedNow.length * 15;
+      this._awardPoints(payload.displayName, payload.userColor, pts);
+      this.audio.playTone(700 + forgedNow.length * 90, 'triangle', 0.08, 0, 0.28);
+      this.markChatHit(payload, {
+        matchedWords: [payload.primaryWord],
+        tag: `🔤 +${forgedNow.length} PIEZA${forgedNow.length > 1 ? 'S' : ''}`,
+        accent: 'cyan'
+      });
+      if (this.elStatus) {
+        this.elStatus.textContent = `✨ ${payload.displayName} forjó [${forgedNow.join(', ')}] usando "${payload.primaryWord}" (+${pts} pts)!`;
+      }
+      this._updateHUD();
+      this._renderLeaderboard();
+      this._checkCooperativeComplete();
+    }
+  }
+
+  _snapTile(tile, beamColor) {
+    const startX = tile.x;
+    const startY = tile.y;
+    tile.solved = true;
+    tile.flash = 0.5;
+    this.forgedPieces++;
+    this._layoutTiles(false);
+    this.beams.push({
+      x1: startX,
+      y1: startY,
+      x2: tile.tx,
+      y2: tile.ty,
+      color: beamColor,
+      life: 0.45,
+      maxLife: 0.45
+    });
+    if (this.beams.length > (perfManager.isFluid() ? 6 : 16)) this.beams.shift();
+  }
+
+  _checkCooperativeComplete() {
+    if (this.phase !== 'playing') return;
+    if (this.tiles.every((t) => t.solved)) {
+      this._completeRound(true, `🎉 ¡El chat forjó todas las piezas de "${this.currentItem.word}"!`);
+    }
+  }
+
+  _completeRound(solved, msg) {
+    if (this.phase !== 'playing') return;
+    this.phase = 'revealed';
+    this.tiles.forEach((t) => { t.solved = true; });
+    this._layoutTiles(false);
+
+    if (solved) {
+      this.solvedCount++;
+      this.audio.playCorrect();
+      this.confetti.blast(55);
+    } else {
+      this.audio.playWrong();
+    }
+
+    if (this.elStatus) this.elStatus.textContent = msg;
+    this._updateHUD();
+    this._renderLeaderboard();
+
+    this._nextTimer = this.scope.setTimeout(() => this._advanceRound(), 2500);
+  }
+
+  _advanceRound() {
+    this.scope.clearTimeout(this._nextTimer);
+    if (this.roundIdx + 1 >= this.deck.length) {
+      this._finishGame();
+    } else {
+      this._startRound(this.roundIdx + 1);
+    }
+  }
+
+  _finishGame() {
+    this.phase = 'finished';
+    const top = this._getTopPlayers(1)[0];
+    const mvp = top ? top.name : 'Chat de #imarixu';
+    if (this.elStatus) {
+      this.elStatus.textContent = `🔤 ¡Showdown finalizado! ${this.solvedCount}/${this.totalRounds} anagramas · MVP: ${mvp} (${this.totalScore} pts)`;
+    }
+    if (this.solvedCount >= Math.ceil(this.totalRounds * 0.45)) {
+      this.triggerVictory({ winner: mvp, score: this.solvedCount, avgSpeed: '0.9' });
+    }
+  }
+
+  _awardPoints(name, color, pts) {
+    this.totalScore += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _getTopPlayers(limit = 4) {
+    return Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  _updateHUD() {
+    if (this.elRound) this.elRound.textContent = `${this.roundIdx + 1} / ${this.totalRounds}`;
+    if (this.elSolved) this.elSolved.textContent = `${this.solvedCount} / ${this.totalRounds}`;
+    if (this.elPieces) this.elPieces.textContent = String(this.forgedPieces);
+    if (this.elScore) this.elScore.textContent = String(this.totalScore);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = this._getTopPlayers(4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🔤 Marcador: ¡escribe palabras para encajar piezas!</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const pct = (this.timeLeft / this.roundDuration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 28);
+      }
+      if (this.timeLeft <= 0) {
+        this._completeRound(false, `⏰ ¡Tiempo agotado! La palabra era "${this.currentItem.word}".`);
+      }
+    }
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Section captions on Canvas
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 11px "Rajdhani", sans-serif';
+    ctx.fillStyle = '#9db4db';
+    ctx.fillText('LETRAS DESORDENADAS', width * 0.5, 22);
+    ctx.fillStyle = '#ffe600';
+    ctx.fillText('FORJA DE SOLUCIÓN (EL CHAT ENCAJA PIEZAS)', width * 0.5, height * 0.5 + 18);
+
+    const s = this.tileSize || 46;
+    const half = s * 0.5;
+
+    // Draw empty target forge slots
+    if (this.forgeSlots) {
+      for (let i = 0; i < this.forgeSlots.length; i++) {
+        const slot = this.forgeSlots[i];
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(slot.x - half, slot.y - half, s, s, 10);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Draw neon forging beams
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        this.beams.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = b.life / b.maxLife;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(b.x1, b.y1);
+      ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Interpolate and draw animated neon letter tiles
+    const lerp = Math.min(1, dt * 11);
+    ctx.font = `700 ${Math.round(s * 0.54)}px "Luckiest Guy", sans-serif`;
+    for (let i = 0; i < this.tiles.length; i++) {
+      const t = this.tiles[i];
+      t.x += (t.tx - t.x) * lerp;
+      t.y += (t.ty - t.y) * lerp;
+      if (t.flash > 0) t.flash = Math.max(0, t.flash - dt);
+
+      const bob = t.solved ? 0 : Math.sin(this.animTime * 3 + i * 0.7) * 3.5;
+      const drawY = t.y + bob;
+
+      ctx.fillStyle = t.solved
+        ? (t.flash > 0 ? 'rgba(255, 230, 0, 0.9)' : 'rgba(0, 230, 118, 0.28)')
+        : 'rgba(255, 0, 127, 0.28)';
+      ctx.strokeStyle = t.solved ? '#00e676' : '#ffe600';
+      ctx.lineWidth = t.solved ? 2.6 : 2.2;
+      ctx.beginPath();
+      ctx.roundRect(t.x - half, drawY - half, s, s, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(t.char, t.x, drawY + 2);
+    }
+  }
+
+  reset() {
+    this.scope.clearTimeout(this._nextTimer);
+    this._resetState();
+    this._startRound(0);
+  }
+}
+
+gameRegistry.register('game-05', Game05TwitchAnagrama, {
+  implemented: true,
+  description: 'Las palabras del chat forjan y encajan letras en el tablero Canvas hasta descifrar el anagrama navideño.',
+  chatHint: 'Escribe palabras con las letras del tablero para encajar piezas (+15/pieza) o resuelve el anagrama (+100).',
+  instructions: [
+    '<strong>Forja Piezas con Palabras:</strong> Cualquier palabra normal de <strong>#imarixu</strong> que comparta letras con la solución encaja piezas en la forja Canvas (+15 pts/pieza).',
+    '<strong>Descifra el Anagrama:</strong> Escribir la palabra exacta encaja todas las piezas de golpe y otorga <strong>+100 pts + bonus rapidez</strong>.',
+    '<strong>Controles Rápidos:</strong> Usa <em>Mezclar</em>, <em>Forjar Pieza</em>, <em>Reiniciar</em> o vuelve al Lobby en un clic.'
+  ]
+});
+
+
+// ==========================================
 // MODULE: js/main.js
 // ==========================================
 /**
@@ -9058,101 +12450,6 @@ function initApp() {
     };
   }
 
-  // Lobby Card 1: Adivina la Canción Navideña (Play Now)
-  const card1 = document.getElementById('card-minigame-1');
-  const btnPlayMinigame1 = document.getElementById('btn-play-minigame1');
-  
-  const startMinigameAction = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame1');
-    minigame1.startQuiz();
-  };
-
-  if (card1) card1.onclick = startMinigameAction;
-  if (btnPlayMinigame1) {
-    btnPlayMinigame1.onclick = (e) => {
-      e.stopPropagation();
-      startMinigameAction(e);
-    };
-  }
-
-  // Lobby Card 2: Karaoke Navideño Vice City (Play Now)
-  const card2 = document.getElementById('card-minigame-2');
-  const btnPlayMinigame2 = document.getElementById('btn-play-minigame2');
-
-  const startMinigame2Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame2');
-    minigame2.startNewGame();
-  };
-
-  if (card2) card2.onclick = startMinigame2Action;
-  if (btnPlayMinigame2) {
-    btnPlayMinigame2.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame2Action(e);
-    };
-  }
-
-  // Lobby Card 3: Winterfest Emoji Enigma (Día 3)
-  const card3 = document.getElementById('card-minigame-3');
-  const btnPlayMinigame3 = document.getElementById('btn-play-minigame3');
-
-  const startMinigame3Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame3');
-    minigame3.startNewGame();
-  };
-
-  if (card3) card3.onclick = startMinigame3Action;
-  if (btnPlayMinigame3) {
-    btnPlayMinigame3.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame3Action(e);
-    };
-  }
-
-  // Lobby Card 4: El Gran Atraco del Grinch (Día 4)
-  const card4 = document.getElementById('card-minigame-4');
-  const btnPlayMinigame4 = document.getElementById('btn-play-minigame4');
-
-  const startMinigame4Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame4');
-    minigame4.startNewGame();
-  };
-
-  if (card4) card4.onclick = startMinigame4Action;
-  if (btnPlayMinigame4) {
-    btnPlayMinigame4.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame4Action(e);
-    };
-  }
-
-  // Lobby Card 5: Twitch Showdown - Anagrama de Vice City (Día 5)
-  const card5 = document.getElementById('card-minigame-5');
-  const btnPlayMinigame5 = document.getElementById('btn-play-minigame5');
-
-  const startMinigame5Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame5');
-    minigame5.startNewGame();
-  };
-
-  if (card5) card5.onclick = startMinigame5Action;
-  if (btnPlayMinigame5) {
-    btnPlayMinigame5.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame5Action(e);
-    };
-  }
-
   // Open any of the 25 catalog minigames with deterministic teardown & mounting
   const openCatalogGame = (numOrId, options = {}) => {
     const meta = typeof numOrId === 'number' || /^\d+$/.test(String(numOrId))
@@ -9161,20 +12458,41 @@ function initApp() {
 
     if (!meta) return;
 
-    if (meta.legacyViewKey) {
-      if (meta.number === 1) startMinigameAction();
-      else if (meta.number === 2) startMinigame2Action();
-      else if (meta.number === 3) startMinigame3Action();
-      else if (meta.number === 4) startMinigame4Action();
-      else if (meta.number === 5) startMinigame5Action();
+    const RegisteredClass = gameRegistry.getGameClass(meta.id);
+
+    // Prefer modern Canvas + LiveChatPanel BaseMinigame when registered (Games 01-25)
+    if (RegisteredClass || !meta.legacyViewKey) {
+      audio.playClick();
+      router.navigateTo('arcade-host');
+      gameHost.mountGame(meta, RegisteredClass, options);
       return;
     }
 
+    // Legacy fallback if a legacy game is not overridden in gameRegistry
     audio.playClick();
-    router.navigateTo('arcade-host');
-    const GameClass = gameRegistry.getGameClass(meta.id);
-    gameHost.mountGame(meta, GameClass, options);
+    if (meta.number === 1) { router.navigateTo('minigame1'); minigame1.startQuiz(); }
+    else if (meta.number === 2) { router.navigateTo('minigame2'); minigame2.startNewGame(); }
+    else if (meta.number === 3) { router.navigateTo('minigame3'); minigame3.startNewGame(); }
+    else if (meta.number === 4) { router.navigateTo('minigame4'); minigame4.startNewGame(); }
+    else if (meta.number === 5) { router.navigateTo('minigame5'); minigame5.startNewGame(); }
   };
+
+  // Lobby Featured Cards 01 - 05 (routed cleanly through openCatalogGame)
+  for (let n = 1; n <= 5; n++) {
+    const card = document.getElementById(`card-minigame-${n}`);
+    const playBtn = document.getElementById(`btn-play-minigame${n}`);
+    const launch = (e) => {
+      if (e) e.preventDefault();
+      openCatalogGame(n);
+    };
+    if (card) card.onclick = launch;
+    if (playBtn) {
+      playBtn.onclick = (e) => {
+        e.stopPropagation();
+        launch(e);
+      };
+    }
+  }
 
   // Global direct access bridges (all 25 games)
   window.ariPlayMinigame = (numOrId) => {

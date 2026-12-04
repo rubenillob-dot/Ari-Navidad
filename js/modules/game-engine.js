@@ -397,7 +397,9 @@ export class BaseMinigame {
       this.appState.hasWonMinigame = true;
     }
     this.confetti.blast(140);
-    this.audio.playVictoryFanfare();
+    if (this.audio && typeof this.audio.playWinFanfare === 'function') {
+      this.audio.playWinFanfare();
+    }
     if (typeof this.context.onVictory === 'function') {
       this.context.onVictory({
         gameName: this.meta.title,

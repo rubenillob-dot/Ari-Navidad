@@ -330,101 +330,6 @@ function initApp() {
     };
   }
 
-  // Lobby Card 1: Adivina la Canción Navideña (Play Now)
-  const card1 = document.getElementById('card-minigame-1');
-  const btnPlayMinigame1 = document.getElementById('btn-play-minigame1');
-  
-  const startMinigameAction = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame1');
-    minigame1.startQuiz();
-  };
-
-  if (card1) card1.onclick = startMinigameAction;
-  if (btnPlayMinigame1) {
-    btnPlayMinigame1.onclick = (e) => {
-      e.stopPropagation();
-      startMinigameAction(e);
-    };
-  }
-
-  // Lobby Card 2: Karaoke Navideño Vice City (Play Now)
-  const card2 = document.getElementById('card-minigame-2');
-  const btnPlayMinigame2 = document.getElementById('btn-play-minigame2');
-
-  const startMinigame2Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame2');
-    minigame2.startNewGame();
-  };
-
-  if (card2) card2.onclick = startMinigame2Action;
-  if (btnPlayMinigame2) {
-    btnPlayMinigame2.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame2Action(e);
-    };
-  }
-
-  // Lobby Card 3: Winterfest Emoji Enigma (Día 3)
-  const card3 = document.getElementById('card-minigame-3');
-  const btnPlayMinigame3 = document.getElementById('btn-play-minigame3');
-
-  const startMinigame3Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame3');
-    minigame3.startNewGame();
-  };
-
-  if (card3) card3.onclick = startMinigame3Action;
-  if (btnPlayMinigame3) {
-    btnPlayMinigame3.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame3Action(e);
-    };
-  }
-
-  // Lobby Card 4: El Gran Atraco del Grinch (Día 4)
-  const card4 = document.getElementById('card-minigame-4');
-  const btnPlayMinigame4 = document.getElementById('btn-play-minigame4');
-
-  const startMinigame4Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame4');
-    minigame4.startNewGame();
-  };
-
-  if (card4) card4.onclick = startMinigame4Action;
-  if (btnPlayMinigame4) {
-    btnPlayMinigame4.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame4Action(e);
-    };
-  }
-
-  // Lobby Card 5: Twitch Showdown - Anagrama de Vice City (Día 5)
-  const card5 = document.getElementById('card-minigame-5');
-  const btnPlayMinigame5 = document.getElementById('btn-play-minigame5');
-
-  const startMinigame5Action = (e) => {
-    if (e) e.preventDefault();
-    audio.playClick();
-    router.navigateTo('minigame5');
-    minigame5.startNewGame();
-  };
-
-  if (card5) card5.onclick = startMinigame5Action;
-  if (btnPlayMinigame5) {
-    btnPlayMinigame5.onclick = (e) => {
-      e.stopPropagation();
-      startMinigame5Action(e);
-    };
-  }
-
   // Open any of the 25 catalog minigames with deterministic teardown & mounting
   const openCatalogGame = (numOrId, options = {}) => {
     const meta = typeof numOrId === 'number' || /^\d+$/.test(String(numOrId))
@@ -433,20 +338,41 @@ function initApp() {
 
     if (!meta) return;
 
-    if (meta.legacyViewKey) {
-      if (meta.number === 1) startMinigameAction();
-      else if (meta.number === 2) startMinigame2Action();
-      else if (meta.number === 3) startMinigame3Action();
-      else if (meta.number === 4) startMinigame4Action();
-      else if (meta.number === 5) startMinigame5Action();
+    const RegisteredClass = gameRegistry.getGameClass(meta.id);
+
+    // Prefer modern Canvas + LiveChatPanel BaseMinigame when registered (Games 01-25)
+    if (RegisteredClass || !meta.legacyViewKey) {
+      audio.playClick();
+      router.navigateTo('arcade-host');
+      gameHost.mountGame(meta, RegisteredClass, options);
       return;
     }
 
+    // Legacy fallback if a legacy game is not overridden in gameRegistry
     audio.playClick();
-    router.navigateTo('arcade-host');
-    const GameClass = gameRegistry.getGameClass(meta.id);
-    gameHost.mountGame(meta, GameClass, options);
+    if (meta.number === 1) { router.navigateTo('minigame1'); minigame1.startQuiz(); }
+    else if (meta.number === 2) { router.navigateTo('minigame2'); minigame2.startNewGame(); }
+    else if (meta.number === 3) { router.navigateTo('minigame3'); minigame3.startNewGame(); }
+    else if (meta.number === 4) { router.navigateTo('minigame4'); minigame4.startNewGame(); }
+    else if (meta.number === 5) { router.navigateTo('minigame5'); minigame5.startNewGame(); }
   };
+
+  // Lobby Featured Cards 01 - 05 (routed cleanly through openCatalogGame)
+  for (let n = 1; n <= 5; n++) {
+    const card = document.getElementById(`card-minigame-${n}`);
+    const playBtn = document.getElementById(`btn-play-minigame${n}`);
+    const launch = (e) => {
+      if (e) e.preventDefault();
+      openCatalogGame(n);
+    };
+    if (card) card.onclick = launch;
+    if (playBtn) {
+      playBtn.onclick = (e) => {
+        e.stopPropagation();
+        launch(e);
+      };
+    }
+  }
 
   // Global direct access bridges (all 25 games)
   window.ariPlayMinigame = (numOrId) => {
