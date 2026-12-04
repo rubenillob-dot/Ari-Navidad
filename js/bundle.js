@@ -12116,6 +12116,2701 @@ gameRegistry.register('game-05', Game05TwitchAnagrama, {
 
 
 // ==========================================
+// MODULE: js/modules/games/game06-lluvia-regalos.js
+// ==========================================
+/**
+ * Minijuego 06: Lluvia de Regalos en Leonida (Chat-Controlled Drops · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Las palabras normales que escribe el chat de #imarixu (sin comandos ! ni /)
+ *   determinan DÓNDE caen los paquetes (izquierda, centro, derecha) y QUÉ tipo
+ *   de regalo o bonificación aparece:
+ *   * oro / dorado / vip / estrella -> Regalo Legendario (+100 pts)
+ *   * iman / turbo / doble / escudo -> Power-Up Imán/x2 (6s)
+ *   * carbon / grinch / bomba       -> Carbón travieso (-40 pts)
+ *   * Cualquier otra palabra normal -> Paquete navideño con la palabra (+35 pts)
+ * - Control del trineo con ratón/táctil o flechas/A-D.
+ */
+
+
+
+
+
+const G06_LEFT_WORDS = new Set(['izquierda', 'izq', 'oeste', 'lado1', 'l1']);
+const G06_CENTER_WORDS = new Set(['centro', 'medio', 'mitad', 'arriba', 'c']);
+const G06_RIGHT_WORDS = new Set(['derecha', 'der', 'este', 'lado3', 'l3']);
+
+const G06_GOLD_WORDS = new Set(['oro', 'dorado', 'vip', 'estrella', 'sub', 'mitico', 'legendario', 'premio', 'ticket']);
+const G06_BOOST_WORDS = new Set(['iman', 'turbo', 'doble', 'escudo', 'rapido', 'boost', 'magia']);
+const G06_COAL_WORDS = new Set(['carbon', 'grinch', 'bomba', 'troll', 'trampa', 'hielo', 'malo']);
+
+class Game06LluviaRegalos extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 60;
+    this.targetScore = 750;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | finished
+    this.timeLeft = this.duration;
+    this.score = 0;
+    this.caughtCount = 0;
+    this.combo = 1;
+    this.magnetTimer = 0;
+    this.doubleTimer = 0;
+    this.sledX = 0.5; // normalized 0..1
+    this.sledTargetX = 0.5;
+    this.keys = { left: false, right: false };
+    this.drops = [];
+    this.popups = [];
+    this.playerScores = new Map();
+    this.ambientSpawnTimer = 0.6;
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🎁 REGLAS</span>
+          <span>Mueve el saco (<strong>ratón / ← → / A-D</strong>). El chat de <strong>#imarixu</strong> decide zona (<em>izquierda, centro, derecha</em>) y tipo de caída (<em>oro, iman, doble, regalo, carbon</em>). ¡Meta: <strong>${this.targetScore} pts</strong>!</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS (META ${this.targetScore})</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ATRAPADOS</span>
+            <span class="chip-val green" data-role="caught">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">COMBO / BOOST</span>
+            <span class="chip-val cyan" data-role="boost">x1</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🎁 ¡Lluvia abierta! Escribe zona y regalo en #imarixu (ej: "izquierda oro", "centro iman", "derecha regalo").</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-drop-gold"><span>👑</span> Soltar Oro</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-drop-magnet"><span>🧲</span> Soltar Imán</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elScore = q('score');
+    this.elCaught = q('caught');
+    this.elBoost = q('boost');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnDropGold = q('btn-drop-gold');
+    this.btnDropMagnet = q('btn-drop-magnet');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0c0424');
+    grad.addColorStop(0.58, '#230a3e');
+    grad.addColorStop(1, '#10041e');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Subtle 3-zone guide dividers (Izquierda / Centro / Derecha)
+    g.strokeStyle = 'rgba(0, 240, 255, 0.14)';
+    g.setLineDash([6, 8]);
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(width / 3, 28);
+    g.lineTo(width / 3, height - 38);
+    g.moveTo((width * 2) / 3, 28);
+    g.lineTo((width * 2) / 3, height - 38);
+    g.stroke();
+    g.setLineDash([]);
+
+    // Zone labels at top
+    g.textAlign = 'center';
+    g.font = '700 11px "Rajdhani", sans-serif';
+    g.fillStyle = 'rgba(186, 249, 255, 0.55)';
+    g.fillText('⬅ IZQUIERDA', width / 6, 18);
+    g.fillText('⬇ CENTRO', width / 2, 18);
+    g.fillText('DERECHA ➡', (width * 5) / 6, 18);
+
+    // Leonida neon skyline silhouette at bottom
+    const baseY = height - 26;
+    g.fillStyle = 'rgba(10, 4, 24, 0.85)';
+    for (let x = 0; x < width; x += 42) {
+      const bh = 22 + ((x * 17) % 38);
+      g.fillRect(x, baseY - bh, 34, bh + 26);
+    }
+    g.fillStyle = 'rgba(255, 0, 127, 0.45)';
+    g.fillRect(0, height - 26, width, 2);
+
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Zona: izquierda, centro, derecha · Tipo: oro, iman, doble, regalo, carbon.',
+      keywords: ['izquierda', 'centro', 'derecha', 'oro', 'iman', 'carbon'],
+      simPhrases: ['izquierda oro', 'centro regalo', 'derecha iman', 'centro doble', 'izquierda regalo', 'derecha carbon', 'estrella centro']
+    });
+  }
+
+  _bindEvents() {
+    const canvas = this.canvasCtrl.canvas;
+
+    const updatePointer = (clientX) => {
+      if (this.phase !== 'playing') return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const nx = (clientX - rect.left) / rect.width;
+      this.sledTargetX = Math.max(0.08, Math.min(0.92, nx));
+    };
+
+    this.scope.on(canvas, 'mousemove', (e) => updatePointer(e.clientX));
+    this.scope.on(canvas, 'touchmove', (e) => {
+      if (e.touches && e.touches[0]) updatePointer(e.touches[0].clientX);
+    }, { passive: true });
+
+    this.scope.on(window, 'keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') this.keys.left = true;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') this.keys.right = true;
+    });
+    this.scope.on(window, 'keyup', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') this.keys.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') this.keys.right = false;
+    });
+
+    this.scope.on(this.btnDropGold, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._spawnDrop({ kind: 'gold', zone: 'random', label: 'ORO', author: 'Streamer', color: '#ffe600' });
+    });
+
+    this.scope.on(this.btnDropMagnet, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._spawnDrop({ kind: 'boost', zone: 'center', label: 'IMÁN', author: 'Streamer', color: '#00f0ff' });
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatDrop(payload);
+    });
+  }
+
+  _handleChatDrop(payload) {
+    let zone = 'hash';
+    if (payload.words.some((w) => G06_LEFT_WORDS.has(w))) zone = 'left';
+    else if (payload.words.some((w) => G06_RIGHT_WORDS.has(w))) zone = 'right';
+    else if (payload.words.some((w) => G06_CENTER_WORDS.has(w))) zone = 'center';
+
+    let kind = 'gift';
+    let tag = '🎁 PAQUETE';
+    let accent = 'cyan';
+
+    if (payload.words.some((w) => G06_GOLD_WORDS.has(w))) {
+      kind = 'gold';
+      tag = '👑 ORO +100';
+      accent = 'gold';
+    } else if (payload.words.some((w) => G06_BOOST_WORDS.has(w))) {
+      kind = 'boost';
+      tag = '🧲 POWER-UP';
+      accent = 'cyan';
+    } else if (payload.words.some((w) => G06_COAL_WORDS.has(w))) {
+      kind = 'coal';
+      tag = '🪨 CARBÓN';
+      accent = 'pink';
+    }
+
+    this._spawnDrop({
+      kind,
+      zone,
+      label: payload.primaryWord.toUpperCase().slice(0, 10),
+      author: payload.displayName,
+      color: payload.userColor || '#00f0ff'
+    });
+
+    this._awardContributor(payload.displayName, payload.userColor, kind === 'gold' ? 30 : (kind === 'boost' ? 25 : 15));
+    this.markChatHit(payload, {
+      matchedWords: payload.words.slice(0, 2),
+      tag,
+      accent
+    });
+    this._renderLeaderboard();
+  }
+
+  _spawnDrop({ kind, zone, label, author, color }) {
+    const maxDrops = perfManager.isFluid() ? 16 : 28;
+    if (this.drops.length >= maxDrops) this.drops.shift();
+
+    let normX = 0.12 + Math.random() * 0.76;
+    if (zone === 'left') normX = 0.09 + Math.random() * 0.21;
+    else if (zone === 'center') normX = 0.39 + Math.random() * 0.22;
+    else if (zone === 'right') normX = 0.70 + Math.random() * 0.21;
+    else if (zone === 'hash' && label) {
+      let h = 0;
+      for (let i = 0; i < label.length; i++) h = (h * 31 + label.charCodeAt(i)) % 100;
+      normX = 0.1 + (h / 100) * 0.8;
+    }
+
+    const styles = {
+      gift: { icon: '🎁', pts: 35, speed: 150 + Math.random() * 55, stroke: '#ff007f', r: 21 },
+      gold: { icon: '👑', pts: 100, speed: 185 + Math.random() * 55, stroke: '#ffe600', r: 23 },
+      boost: { icon: '🧲', pts: 45, speed: 165 + Math.random() * 45, stroke: '#00f0ff', r: 22 },
+      coal: { icon: '🪨', pts: -40, speed: 195 + Math.random() * 65, stroke: '#ff1e42', r: 20 }
+    };
+    const st = styles[kind] || styles.gift;
+
+    this.drops.push({
+      kind,
+      icon: st.icon,
+      pts: st.pts,
+      stroke: st.stroke,
+      r: st.r,
+      x: normX,
+      y: -20,
+      vy: st.speed,
+      swayPhase: Math.random() * Math.PI * 2,
+      label,
+      author,
+      color
+    });
+  }
+
+  _awardContributor(name, color, pts) {
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _addPopup(text, color, x, y) {
+    const maxP = perfManager.isFluid() ? 10 : 20;
+    if (this.popups.length >= maxP) this.popups.shift();
+    this.popups.push({ text, color, x, y, life: 1.15, maxLife: 1.15 });
+  }
+
+  _updateHUD() {
+    if (this.elScore) this.elScore.textContent = String(this.score);
+    if (this.elCaught) this.elCaught.textContent = String(this.caughtCount);
+    if (this.elBoost) {
+      const buffs = [];
+      if (this.magnetTimer > 0) buffs.push(`🧲${Math.ceil(this.magnetTimer)}s`);
+      if (this.doubleTimer > 0) buffs.push(`x2`);
+      this.elBoost.textContent = buffs.length ? `x${this.combo} · ${buffs.join(' ')}` : `x${this.combo}`;
+    }
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🎁 Chat lanzador: escribe zona + regalo...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishGame() {
+    this.phase = 'finished';
+    const won = this.score >= this.targetScore;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Chat de #imarixu';
+
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🎉 ¡LLUVIA SUPERADA! ${this.score} pts (${this.caughtCount} regalos) · MVP del chat: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Tiempo agotado: ${this.score}/${this.targetScore} pts. ¡Pulsa Reiniciar para otra lluvia!`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const pct = (this.timeLeft / this.duration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 25);
+      }
+
+      if (this.magnetTimer > 0) this.magnetTimer = Math.max(0, this.magnetTimer - dt);
+      if (this.doubleTimer > 0) this.doubleTimer = Math.max(0, this.doubleTimer - dt);
+
+      // Keyboard movement
+      const keySpeed = 0.88 * dt;
+      if (this.keys.left) this.sledTargetX = Math.max(0.08, this.sledTargetX - keySpeed);
+      if (this.keys.right) this.sledTargetX = Math.min(0.92, this.sledTargetX + keySpeed);
+      this.sledX += (this.sledTargetX - this.sledX) * Math.min(1, dt * 14);
+
+      // Gentle ambient gift trickle so solo testing is also lively
+      this.ambientSpawnTimer -= dt;
+      if (this.ambientSpawnTimer <= 0 && this.drops.length < 4) {
+        this.ambientSpawnTimer = 1.45;
+        this._spawnDrop({
+          kind: Math.random() < 0.16 ? 'coal' : (Math.random() < 0.2 ? 'gold' : 'gift'),
+          zone: 'random',
+          label: 'LEONIDA',
+          author: 'Santa',
+          color: '#00f0ff'
+        });
+      }
+
+      if (this.timeLeft <= 0) {
+        this._finishGame();
+      }
+      this._updateHUD();
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    const sledPxX = this.sledX * width;
+    const sledPxY = height - 42;
+    const catchW = 86;
+
+    // Update & draw drops
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
+      d.y += d.vy * dt;
+      let px = d.x * width + Math.sin(this.animTime * 2.5 + d.swayPhase) * 8;
+
+      // Magnet pulls non-coal gifts toward sled
+      if (this.magnetTimer > 0 && d.kind !== 'coal' && d.y > 40) {
+        const dx = sledPxX - px;
+        if (Math.abs(dx) < 220) {
+          d.x += Math.sign(dx) * Math.min(Math.abs(dx), 260 * dt) / width;
+          px = d.x * width;
+        }
+      }
+
+      // Collision with sled
+      if (this.phase === 'playing' && Math.abs(d.y - sledPxY) < 30 && Math.abs(px - sledPxX) < catchW * 0.56) {
+        if (d.kind === 'coal') {
+          this.score = Math.max(0, this.score + d.pts);
+          this.combo = 1;
+          this.audio.playWrong();
+          this._addPopup('🪨 -40 CARBÓN!', '#ff1e42', px, sledPxY - 26);
+        } else {
+          const mult = (this.doubleTimer > 0 ? 2 : 1);
+          const gained = d.pts * mult;
+          this.score += gained;
+          this.caughtCount++;
+          this.combo = Math.min(5, this.combo + 1);
+          if (d.kind === 'boost') {
+            this.magnetTimer = 6.0;
+            this.doubleTimer = 6.0;
+            this.audio.playCorrect();
+            this._addPopup('🧲 IMÁN + x2!', '#00f0ff', px, sledPxY - 26);
+          } else {
+            this.audio.playTone(d.kind === 'gold' ? 920 : 680, 'triangle', 0.08, 0, 0.3);
+            this._addPopup(`+${gained} ${d.icon}`, d.stroke, px, sledPxY - 26);
+          }
+          if (this.score >= this.targetScore) {
+            this.drops.splice(i, 1);
+            this._finishGame();
+            break;
+          }
+        }
+        this.drops.splice(i, 1);
+        continue;
+      }
+
+      if (d.y > height + 30) {
+        this.drops.splice(i, 1);
+        continue;
+      }
+
+      // Draw drop bubble
+      ctx.fillStyle = 'rgba(14, 6, 30, 0.88)';
+      ctx.strokeStyle = d.stroke;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(px, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '20px sans-serif';
+      ctx.fillText(d.icon, px, d.y + 1);
+
+      ctx.font = '700 10px "Rajdhani", sans-serif';
+      ctx.fillStyle = d.stroke;
+      ctx.fillText(d.label, px, d.y - d.r - 8);
+    }
+
+    // Draw Sled Catcher
+    if (this.magnetTimer > 0) {
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sledPxX, sledPxY, 54 + Math.sin(this.animTime * 8) * 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = 'rgba(255, 0, 127, 0.9)';
+    ctx.strokeStyle = '#ffe600';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(sledPxX - catchW * 0.5, sledPxY - 14, catchW, 28, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '24px sans-serif';
+    ctx.fillText('🛷', sledPxX, sledPxY - 2);
+
+    // Draw popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.popups.splice(i, 1);
+        continue;
+      }
+      p.y -= 42 * dt;
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.font = '700 16px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🎁 ¡Nueva lluvia de regalos! Escribe izquierda/centro/derecha + oro/iman/regalo/carbon.';
+    }
+  }
+}
+
+gameRegistry.register('game-06', Game06LluviaRegalos, {
+  title: 'Lluvia de Regalos',
+  subtitle: 'en Leonida',
+  icon: '🎁',
+  category: 'Arcade Canvas',
+  accent: 'gold',
+  implemented: true,
+  chatMode: 'Las palabras del chat eligen zona y tipo de regalo o bonificación',
+  description: 'Atrapa paquetes sobre Vice City mientras el chat decide dónde caen y si son oro, imán o carbón.',
+  chatHint: 'Zona: izquierda, centro, derecha · Tipo: oro, iman, doble, regalo, carbon.',
+  keywords: ['izquierda', 'centro', 'derecha', 'oro', 'iman', 'carbon'],
+  instructions: [
+    '<strong>Controla el Trineo:</strong> Muévete con el ratón, pantalla táctil o teclas <strong>← → / A-D</strong> para atrapar paquetes.',
+    '<strong>El Chat Controla el Cielo:</strong> Escribir <em>izquierda, centro, derecha</em> marca la zona; <em>oro/vip</em> lanza regalos legendarios (+100), <em>iman/doble</em> lanza Power-Ups y <em>carbon</em> lanza trampas.',
+    '<strong>Objetivo:</strong> Supera los <strong>750 puntos</strong> en 60 segundos para desbloquear tu tirada.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game07-defensa-arbol.js
+// ==========================================
+/**
+ * Minijuego 07: Defensa del Árbol Neón (Chat Tower Defense · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Un árbol de Navidad neón en el centro de Leonida resiste oleadas de
+ *   meteoritos de carbón y drones del Grinch durante 65 segundos.
+ * - Cada palabra nueva del chat de #imarixu (sin comandos ! ni /):
+ *   * Palabra normal -> dispara un orbe teledirigido con esa palabra (+20 pts;
+ *     si es palabra única no repetida aún, hace daño crítico x1.5!).
+ *   * escudo / barrera / muro / luz / curar -> crea/recarga el escudo circular
+ *     del árbol y restaura vida (+25 pts).
+ *   * rayo / hielo / fuego / laser / ventisca -> descarga eléctrica/helada
+ *     en área contra varias amenazas (+35 pts).
+ */
+
+
+
+
+
+const G07_SHIELD_WORDS = new Set([
+  'escudo', 'barrera', 'muro', 'proteger', 'curar', 'reparar', 'estrella', 'luz', 'vida', 'defensa'
+]);
+
+const G07_SUPER_WORDS = new Set([
+  'rayo', 'hielo', 'fuego', 'laser', 'ventisca', 'bomba', 'tormenta', 'disparo', 'ataque', 'destruir'
+]);
+
+class Game07DefensaArbol extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 65;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.treeHp = 100;
+    this.shield = 40; // 0..100
+    this.wave = 1;
+    this.kills = 0;
+    this.score = 0;
+    this.usedWords = new Set();
+    this.enemies = [];
+    this.projectiles = [];
+    this.rings = [];
+    this.playerScores = new Map();
+    this.spawnTimer = 0.8;
+    this.animTime = 0;
+    this.hitFlash = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🎄 REGLAS</span>
+          <span>Defiende el Árbol Neón durante <strong>${this.duration}s</strong>: <strong>cualquier palabra nueva</strong> en <strong>#imarixu</strong> dispara un orbe teledirigido, <em>escudo/curar</em> levanta barreras y <em>rayo/hielo/fuego</em> lanza descargas en área.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">VIDA ÁRBOL</span>
+            <span class="chip-val green" data-role="hp">100%</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ESCUDO NEÓN</span>
+            <span class="chip-val cyan" data-role="shield">40%</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">OLEADA / BAJAS</span>
+            <span class="chip-val pink" data-role="kills">O1 · 0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">SOBREVIVIR</span>
+            <span class="chip-val cyan" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🎄 ¡Oleada 1 en camino! Escribe cualquier palabra en #imarixu para disparar o "escudo", "rayo", "hielo".</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-pink" data-role="btn-fire"><span>⚡</span> Rayo Neón</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-shield"><span>🛡️</span> Cargar Escudo</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elHp = q('hp');
+    this.elShield = q('shield');
+    this.elKills = q('kills');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnFire = q('btn-fire');
+    this.btnShield = q('btn-shield');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createRadialGradient(width * 0.5, height * 0.5, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.65);
+    grad.addColorStop(0, '#1e0b3a');
+    grad.addColorStop(0.55, '#110626');
+    grad.addColorStop(1, '#070211');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Subtle radar defense rings
+    g.strokeStyle = 'rgba(0, 240, 255, 0.1)';
+    g.lineWidth = 1;
+    for (let r = 80; r <= 240; r += 80) {
+      g.beginPath();
+      g.arc(width * 0.5, height * 0.5, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Cualquier palabra dispara · Defensas: escudo, curar, luz · Especiales: rayo, hielo, fuego.',
+      keywords: ['escudo', 'rayo', 'hielo', 'fuego', 'curar', 'navidad'],
+      simPhrases: ['escudo', 'rayo', 'hielo', 'fuego', 'estrella', 'nieve', 'turron', 'regalo', 'curar', 'laser']
+    });
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnFire, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._triggerAreaBlast('Streamer', '#ff007f', 'RAYO', null);
+    });
+
+    this.scope.on(this.btnShield, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._triggerShieldBoost('Streamer', '#00f0ff', 'ESCUDO', null);
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      const shieldW = payload.words.find((w) => G07_SHIELD_WORDS.has(w));
+      const superW = payload.words.find((w) => G07_SUPER_WORDS.has(w));
+
+      if (shieldW) {
+        this._triggerShieldBoost(payload.displayName, payload.userColor, shieldW.toUpperCase(), payload);
+      } else if (superW) {
+        this._triggerAreaBlast(payload.displayName, payload.userColor, superW.toUpperCase(), payload);
+      } else {
+        this._fireWordProjectile(payload);
+      }
+    });
+  }
+
+  _triggerShieldBoost(user, color, word, payload) {
+    this.shield = Math.min(100, this.shield + 26);
+    this.treeHp = Math.min(100, this.treeHp + 6);
+    this.rings.push({ r: 46, maxR: 135, color: '#00f0ff', life: 0.55, maxLife: 0.55 });
+    this._award(user, color, 25);
+    this.audio.playTone(620, 'sine', 0.09, 0, 0.28);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [word.toLowerCase()], tag: '🛡️ ESCUDO +26%', accent: 'cyan' });
+    }
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _triggerAreaBlast(user, color, word, payload) {
+    this.rings.push({ r: 30, maxR: 250, color: '#ff007f', life: 0.5, maxLife: 0.5 });
+    let hitCount = 0;
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      e.hp -= 2;
+      e.slowTimer = 2.5;
+      if (e.hp <= 0) {
+        this.enemies.splice(i, 1);
+        this.kills++;
+        hitCount++;
+      }
+    }
+    const pts = 35 + hitCount * 15;
+    this._award(user, color, pts);
+    this.audio.playTone(880, 'triangle', 0.1, 0, 0.32);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [word.toLowerCase()], tag: `⚡ NOVA +${pts}`, accent: 'pink' });
+    }
+    if (this.elStatus && hitCount > 0) {
+      this.elStatus.textContent = `⚡ ¡${user} lanzó ${word} y eliminó ${hitCount} amenazas (+${pts} pts)!`;
+    }
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _fireWordProjectile(payload) {
+    const word = payload.primaryWord;
+    const isFresh = !this.usedWords.has(word);
+    this.usedWords.add(word);
+    if (this.usedWords.size > 400) this.usedWords.clear();
+
+    const { width, height } = this.canvasCtrl.getSize();
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+
+    // Pick closest enemy
+    let target = null;
+    let bestD = Infinity;
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - cx, e.y - cy);
+      if (d < bestD) {
+        bestD = d;
+        target = e;
+      }
+    }
+
+    const angle = target ? Math.atan2(target.y - cy, target.x - cx) : Math.random() * Math.PI * 2;
+    const speed = 360;
+    this.projectiles.push({
+      x: cx,
+      y: cy,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      damage: isFresh ? 2 : 1,
+      word: word.toUpperCase().slice(0, 8),
+      color: isFresh ? '#ffe600' : (payload.userColor || '#00f0ff'),
+      author: payload.displayName,
+      life: 1.6
+    });
+    if (this.projectiles.length > (perfManager.isFluid() ? 16 : 32)) this.projectiles.shift();
+
+    const pts = isFresh ? 25 : 12;
+    this._award(payload.displayName, payload.userColor, pts);
+    this.audio.playTone(isFresh ? 780 : 620, 'triangle', 0.06, 0, 0.22);
+    this.markChatHit(payload, {
+      matchedWords: [word],
+      tag: isFresh ? '✨ CRÍTICO +25' : '🎯 DISPARO +12',
+      accent: isFresh ? 'gold' : 'cyan'
+    });
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _spawnEnemy() {
+    const { width, height } = this.canvasCtrl.getSize();
+    const edge = Math.floor(Math.random() * 4);
+    let x = 0;
+    let y = 0;
+    if (edge === 0) { x = Math.random() * width; y = -20; }
+    else if (edge === 1) { x = width + 20; y = Math.random() * height; }
+    else if (edge === 2) { x = Math.random() * width; y = height + 20; }
+    else { x = -20; y = Math.random() * height; }
+
+    const types = [
+      { icon: '🪨', hp: 1, speed: 62 + this.wave * 8, r: 17, color: '#ff5500' },
+      { icon: '🛸', hp: 2, speed: 50 + this.wave * 7, r: 20, color: '#ff007f' },
+      { icon: '⛄', hp: 3, speed: 38 + this.wave * 5, r: 22, color: '#00f0ff' }
+    ];
+    const t = types[Math.min(types.length - 1, Math.floor(Math.random() * (this.wave >= 3 ? 3 : 2)))];
+    this.enemies.push({ x, y, hp: t.hp, maxHp: t.hp, speed: t.speed, r: t.r, icon: t.icon, color: t.color, slowTimer: 0 });
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _updateHUD() {
+    if (this.elHp) this.elHp.textContent = `${Math.round(this.treeHp)}%`;
+    if (this.elShield) this.elShield.textContent = `${Math.round(this.shield)}%`;
+    if (this.elKills) this.elKills.textContent = `O${this.wave} · ${this.kills}`;
+    if (this.elScore) this.elScore.textContent = String(this.score);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🛡️ Defensores: escribe cualquier palabra para disparar...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishGame(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Guardianes de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🎄 ¡ÁRBOL A SALVO! ${this.kills} amenazas destruidas · MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.kills, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `💥 ¡El Árbol Neón cayó en la Oleada ${this.wave}! Pulsa Reiniciar para defenderlo de nuevo.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt);
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      const elapsed = this.duration - this.timeLeft;
+      this.wave = Math.min(5, 1 + Math.floor(elapsed / 13));
+
+      const pct = (this.timeLeft / this.duration) * 100;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) this.elTimerFill.style.width = `${pct}%`;
+
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0 && this.enemies.length < (perfManager.isFluid() ? 10 : 16)) {
+        this._spawnEnemy();
+        this.spawnTimer = Math.max(0.65, 1.85 - this.wave * 0.24);
+      }
+
+      // Move projectiles & check hits
+      for (let i = this.projectiles.length - 1; i >= 0; i--) {
+        const p = this.projectiles[i];
+        p.life -= dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.life <= 0 || p.x < -30 || p.x > width + 30 || p.y < -30 || p.y > height + 30) {
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+        let hit = false;
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (Math.hypot(p.x - e.x, p.y - e.y) < e.r + 12) {
+            e.hp -= p.damage;
+            hit = true;
+            if (e.hp <= 0) {
+              this.enemies.splice(j, 1);
+              this.kills++;
+              this.score += 15;
+              this.rings.push({ r: 8, maxR: 38, color: p.color, life: 0.28, maxLife: 0.28, x: e.x, y: e.y });
+            }
+            break;
+          }
+        }
+        if (hit) this.projectiles.splice(i, 1);
+      }
+
+      // Move enemies toward tree
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        const e = this.enemies[i];
+        if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
+        const dx = cx - e.x;
+        const dy = cy - e.y;
+        const dist = Math.max(1, Math.hypot(dx, dy));
+        const spd = e.speed * (e.slowTimer > 0 ? 0.45 : 1);
+        e.x += (dx / dist) * spd * dt;
+        e.y += (dy / dist) * spd * dt;
+
+        const impactRadius = this.shield > 0 ? 56 : 38;
+        if (dist < impactRadius) {
+          this.enemies.splice(i, 1);
+          if (this.shield > 0) {
+            this.shield = Math.max(0, this.shield - 18);
+            this.audio.playTone(420, 'sine', 0.08, 0, 0.25);
+          } else {
+            this.treeHp = Math.max(0, this.treeHp - 16);
+            this.hitFlash = 0.25;
+            this.audio.playWrong();
+          }
+          if (this.treeHp <= 0) {
+            this._finishGame(false);
+            break;
+          }
+        }
+      }
+
+      if (this.timeLeft <= 0 && this.phase === 'playing') {
+        this._finishGame(true);
+      }
+      this._updateHUD();
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    if (this.hitFlash > 0) {
+      ctx.fillStyle = `rgba(255, 30, 66, ${this.hitFlash})`;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // Energy rings / blasts
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.rings.splice(i, 1);
+        continue;
+      }
+      const prog = 1 - r.life / r.maxLife;
+      const curR = r.r + (r.maxR - r.r) * prog;
+      ctx.globalAlpha = r.life / r.maxLife;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(r.x ?? cx, r.y ?? cy, curR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Rotating Neon Shield around Tree
+    if (this.shield > 0) {
+      const shieldFrac = this.shield / 100;
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 56, this.animTime * 1.4, this.animTime * 1.4 + Math.PI * 2 * shieldFrac);
+      ctx.stroke();
+    }
+
+    // Center Neon Christmas Tree
+    ctx.fillStyle = 'rgba(0, 230, 118, 0.16)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '50px sans-serif';
+    ctx.fillText('🎄', cx, cy + 2);
+
+    // Enemies
+    for (const e of this.enemies) {
+      ctx.fillStyle = 'rgba(18, 6, 30, 0.85)';
+      ctx.strokeStyle = e.slowTimer > 0 ? '#00f0ff' : e.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '20px sans-serif';
+      ctx.fillText(e.icon, e.x, e.y + 1);
+    }
+
+    // Word Projectiles
+    for (const p of this.projectiles) {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 10px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(p.word, p.x, p.y - 12);
+    }
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🎄 ¡Nueva defensa! Escribe cualquier palabra para disparar o "escudo", "rayo", "hielo".';
+    }
+  }
+}
+
+gameRegistry.register('game-07', Game07DefensaArbol, {
+  title: 'Defensa del Árbol',
+  subtitle: 'Neón',
+  icon: '🎄',
+  category: 'Acción Chat',
+  accent: 'pink',
+  implemented: true,
+  chatMode: 'Cada palabra nueva dispara orbes y palabras clave activan escudos o descargas',
+  description: 'Protege el Árbol Neón de oleadas navideñas: cada palabra nueva dispara proyectiles o levanta escudos.',
+  chatHint: 'Cualquier palabra dispara · Defensas: escudo, curar, luz · Especiales: rayo, hielo, fuego.',
+  keywords: ['escudo', 'rayo', 'hielo', 'fuego', 'curar', 'navidad'],
+  instructions: [
+    '<strong>Cada Palabra Dispara:</strong> Cualquier palabra escrita en <strong>#imarixu</strong> lanza un orbe teledirigido (las palabras nuevas hacen daño crítico).',
+    '<strong>Escudos y Descargas:</strong> Escribe <em>escudo, curar, barrera</em> para recargar la cúpula neón, o <em>rayo, hielo, fuego</em> para frenar y golpear en área.',
+    '<strong>Meta:</strong> Resiste <strong>65 segundos</strong> (5 oleadas) manteniendo con vida el Árbol Neón.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game08-trineo-turbo.js
+// ==========================================
+/**
+ * Minijuego 08: Trineo Turbo Vicefest (3-Lane Neon Highway · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Autopista vertical Vicefest de 3 carriles sobre Leonida.
+ * - Las palabras normales de #imarixu (sin comandos ! ni /):
+ *   * izquierda / centro / derecha -> cambian el carril del trineo (también ← → / A-D).
+ *   * turbo / nitro / rapido / fuego / volar -> disparan Nitro (x1.7 velocidad + invulnerable)
+ *     y colocan rampas turbo ⚡ en la pista.
+ *   * hielo / muro / grinch / carbon / trampa -> generan obstáculos en la pista (+15 caos).
+ *   * regalo / estrella / oro -> generan estrellas de bonificación en los carriles.
+ * - Meta: recorrer 2.400m en 65 segundos antes de agotar las 3 vidas.
+ */
+
+
+
+
+
+const G08_LEFT = new Set(['izquierda', 'izq', 'oeste', 'l1', 'uno']);
+const G08_CENTER = new Set(['centro', 'medio', 'recto', 'l2', 'dos']);
+const G08_RIGHT = new Set(['derecha', 'der', 'este', 'l3', 'tres']);
+const G08_TURBO = new Set(['turbo', 'nitro', 'rapido', 'fuego', 'volar', 'boost', 'acelerar', 'salto']);
+const G08_OBSTACLE = new Set(['hielo', 'muro', 'grinch', 'carbon', 'trampa', 'cono', 'obstaculo', 'roca']);
+const G08_STAR = new Set(['regalo', 'estrella', 'oro', 'rampa', 'premio', 'navidad']);
+
+class Game08TrineoTurbo extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 65;
+    this.targetDistance = 2400;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.distance = 0;
+    this.speed = 210; // px/s base road speed
+    this.turboTimer = 0;
+    this.invulnTimer = 0;
+    this.lives = 3;
+    this.score = 0;
+    this.lane = 1; // 0 = left, 1 = center, 2 = right
+    this.visualLane = 1;
+    this.roadScroll = 0;
+    this.entities = []; // { lane, y, kind: 'obstacle'|'turbo'|'star', icon, label }
+    this.popups = [];
+    this.playerScores = new Map();
+    this.spawnTimer = 0.7;
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🛷 REGLAS</span>
+          <span>Recorre <strong>${this.targetDistance}m</strong> en ${this.duration}s. El chat (o <strong>← → / A-D</strong>) cambia carriles (<em>izquierda, centro, derecha</em>), activa <em>turbo/nitro</em> o lanza <em>hielo/grinch/regalo</em> a la pista.</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">DISTANCIA (${this.targetDistance}m)</span>
+            <span class="chip-val cyan" data-role="distance">0 m</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">VELOCIDAD</span>
+            <span class="chip-val gold" data-role="speed">120 km/h</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ESCUDOS</span>
+            <span class="chip-val pink" data-role="lives">❤️❤️❤️</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val green" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val pink" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="progress-fill" style="width:0%"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🛷 ¡Pista abierta! Escribe izquierda, centro, derecha, turbo, hielo o regalo en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-left"><span>⬅</span> Izq</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-turbo"><span>⚡</span> Turbo</button>
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-right">Der <span>➡</span></button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elDistance = q('distance');
+    this.elSpeed = q('speed');
+    this.elLives = q('lives');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elProgressFill = q('progress-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnLeft = q('btn-left');
+    this.btnTurbo = q('btn-turbo');
+    this.btnRight = q('btn-right');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0a031d');
+    grad.addColorStop(1, '#1c0834');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // 3-lane highway asphalt centered on canvas
+    const roadW = Math.min(460, width * 0.72);
+    const roadLeft = (width - roadW) * 0.5;
+    g.fillStyle = '#120b24';
+    g.fillRect(roadLeft, 0, roadW, height);
+
+    // Neon road borders
+    g.fillStyle = '#ff007f';
+    g.fillRect(roadLeft - 4, 0, 4, height);
+    g.fillStyle = '#00f0ff';
+    g.fillRect(roadLeft + roadW, 0, 4, height);
+
+    this._roadLeft = roadLeft;
+    this._roadW = roadW;
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Carriles: izquierda, centro, derecha · Boost: turbo, nitro · Pista: hielo, muro, regalo.',
+      keywords: ['izquierda', 'centro', 'derecha', 'turbo', 'hielo', 'regalo'],
+      simPhrases: ['turbo', 'izquierda', 'derecha', 'centro', 'nitro rapido', 'hielo', 'regalo', 'muro']
+    });
+  }
+
+  _bindEvents() {
+    this.scope.on(window, 'keydown', (e) => {
+      if (this.phase !== 'playing') return;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') this._shiftLane(this.lane - 1);
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') this._shiftLane(this.lane + 1);
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') this._activateTurbo('Streamer', '#ffe600', null);
+    });
+
+    this.scope.on(this.btnLeft, 'click', () => { this.audio.playClick(); this._shiftLane(this.lane - 1); });
+    this.scope.on(this.btnRight, 'click', () => { this.audio.playClick(); this._shiftLane(this.lane + 1); });
+    this.scope.on(this.btnTurbo, 'click', () => { this.audio.playClick(); this._activateTurbo('Streamer', '#ffe600', null); });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatControl(payload);
+    });
+  }
+
+  _shiftLane(target) {
+    this.lane = Math.max(0, Math.min(2, target));
+  }
+
+  _activateTurbo(user, color, payload) {
+    this.turboTimer = Math.min(4.5, this.turboTimer + 2.4);
+    this._award(user, color, 35);
+    this.audio.playTone(900, 'triangle', 0.1, 0, 0.3);
+    this._spawnEntity('turbo', this.lane, '⚡', 'TURBO');
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '⚡ NITRO +35', accent: 'gold' });
+    }
+    this._addPopup('⚡ NITRO TURBO!', '#ffe600');
+    this._renderLeaderboard();
+  }
+
+  _handleChatControl(payload) {
+    if (payload.words.some((w) => G08_LEFT.has(w))) {
+      this._shiftLane(0);
+      this._award(payload.displayName, payload.userColor, 15);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '⬅ CARRIL 1', accent: 'cyan' });
+      this._renderLeaderboard();
+      return;
+    }
+    if (payload.words.some((w) => G08_CENTER.has(w))) {
+      this._shiftLane(1);
+      this._award(payload.displayName, payload.userColor, 15);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '⬆ CARRIL 2', accent: 'cyan' });
+      this._renderLeaderboard();
+      return;
+    }
+    if (payload.words.some((w) => G08_RIGHT.has(w))) {
+      this._shiftLane(2);
+      this._award(payload.displayName, payload.userColor, 15);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '➡ CARRIL 3', accent: 'cyan' });
+      this._renderLeaderboard();
+      return;
+    }
+    if (payload.words.some((w) => G08_TURBO.has(w))) {
+      this._activateTurbo(payload.displayName, payload.userColor, payload);
+      return;
+    }
+    if (payload.words.some((w) => G08_OBSTACLE.has(w))) {
+      const randLane = Math.floor(Math.random() * 3);
+      this._spawnEntity('obstacle', randLane, '🧊', payload.primaryWord.toUpperCase().slice(0, 7));
+      this._award(payload.displayName, payload.userColor, 20);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '🧊 OBSTÁCULO', accent: 'pink' });
+      this._renderLeaderboard();
+      return;
+    }
+    if (payload.words.some((w) => G08_STAR.has(w))) {
+      const randLane = Math.floor(Math.random() * 3);
+      this._spawnEntity('star', randLane, '🎁', '+80');
+      this._award(payload.displayName, payload.userColor, 25);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '🎁 BONUS', accent: 'gold' });
+      this._renderLeaderboard();
+    }
+  }
+
+  _spawnEntity(kind, lane, icon, label) {
+    const maxEnt = perfManager.isFluid() ? 10 : 18;
+    if (this.entities.length >= maxEnt) this.entities.shift();
+    this.entities.push({ kind, lane, y: -32, icon, label });
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _addPopup(text, color) {
+    if (this.popups.length > 10) this.popups.shift();
+    this.popups.push({ text, color, life: 1.0, maxLife: 1.0 });
+  }
+
+  _updateHUD() {
+    if (this.elDistance) this.elDistance.textContent = `${Math.floor(this.distance)} m`;
+    const kmh = Math.round((this.speed * (this.turboTimer > 0 ? 1.65 : 1)) * 0.65);
+    if (this.elSpeed) this.elSpeed.textContent = `${kmh} km/h`;
+    if (this.elLives) this.elLives.textContent = this.lives > 0 ? '❤️'.repeat(this.lives) : '💀';
+    if (this.elScore) this.elScore.textContent = String(this.score);
+    if (this.elProgressFill) {
+      this.elProgressFill.style.width = `${Math.min(100, (this.distance / this.targetDistance) * 100)}%`;
+    }
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🛷 Copilotos: escribe izquierda/centro/derecha o turbo...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishRace(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Pilotos de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏁 ¡META DE ${this.targetDistance}m ALCANZADA! Puntos: ${this.score} · Copiloto MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.7' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `💥 Carrera terminada en ${Math.floor(this.distance)}m. ¡Pulsa Reiniciar para volver a acelerar!`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    const roadW = this._roadW || Math.min(460, width * 0.72);
+    const roadLeft = this._roadLeft || (width - roadW) * 0.5;
+    const laneW = roadW / 3;
+    const laneCenter = (l) => roadLeft + laneW * (l + 0.5);
+    const sledY = height - 62;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+
+      if (this.turboTimer > 0) this.turboTimer = Math.max(0, this.turboTimer - dt);
+      if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+
+      const curSpeed = this.speed * (this.turboTimer > 0 ? 1.7 : 1);
+      this.speed = Math.min(340, this.speed + dt * 2.2);
+      this.distance += curSpeed * dt * 0.16;
+      this.roadScroll = (this.roadScroll + curSpeed * dt) % 44;
+
+      this.visualLane += (this.lane - this.visualLane) * Math.min(1, dt * 13);
+
+      // Ambient traffic/stars
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = Math.max(0.55, 1.15 - (this.distance / this.targetDistance) * 0.45);
+        const r = Math.random();
+        const l = Math.floor(Math.random() * 3);
+        if (r < 0.6) this._spawnEntity('obstacle', l, '🪨', 'CARBÓN');
+        else if (r < 0.85) this._spawnEntity('star', l, '🎁', '+60');
+        else this._spawnEntity('turbo', l, '⚡', 'NITRO');
+      }
+
+      // Update entities & collisions
+      for (let i = this.entities.length - 1; i >= 0; i--) {
+        const e = this.entities[i];
+        e.y += curSpeed * dt;
+        if (e.y > height + 40) {
+          if (e.kind === 'obstacle') this.score += 10; // dodge bonus
+          this.entities.splice(i, 1);
+          continue;
+        }
+
+        if (Math.abs(e.y - sledY) < 34 && Math.abs(e.lane - this.visualLane) < 0.42) {
+          if (e.kind === 'obstacle') {
+            if (this.turboTimer > 0) {
+              this.score += 50;
+              this.audio.playTone(840, 'triangle', 0.06, 0, 0.25);
+              this._addPopup('💥 SMASH +50!', '#ffe600');
+            } else if (this.invulnTimer <= 0) {
+              this.lives--;
+              this.invulnTimer = 1.6;
+              this.audio.playWrong();
+              this._addPopup('💥 IMPACTO -1 ❤️', '#ff1e42');
+              if (this.lives <= 0) {
+                this.entities.splice(i, 1);
+                this._finishRace(false);
+                break;
+              }
+            }
+          } else if (e.kind === 'turbo') {
+            this.turboTimer = Math.min(4.5, this.turboTimer + 2.0);
+            this.score += 40;
+            this.audio.playTone(920, 'triangle', 0.08, 0, 0.28);
+            this._addPopup('⚡ TURBO +40!', '#ffe600');
+          } else if (e.kind === 'star') {
+            this.score += 80;
+            this.audio.playCorrect();
+            this._addPopup('🎁 +80 PTS!', '#00f0ff');
+          }
+          this.entities.splice(i, 1);
+        }
+      }
+
+      if (this.distance >= this.targetDistance && this.phase === 'playing') {
+        this._finishRace(true);
+      } else if (this.timeLeft <= 0 && this.phase === 'playing') {
+        this._finishRace(false);
+      }
+      this._updateHUD();
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Animated lane dividers
+    ctx.strokeStyle = 'rgba(255, 230, 0, 0.35)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([22, 22]);
+    ctx.lineDashOffset = -this.roadScroll;
+    ctx.beginPath();
+    ctx.moveTo(roadLeft + laneW, 0);
+    ctx.lineTo(roadLeft + laneW, height);
+    ctx.moveTo(roadLeft + laneW * 2, 0);
+    ctx.lineTo(roadLeft + laneW * 2, height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Draw road entities
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const e of this.entities) {
+      const ex = laneCenter(e.lane);
+      const col = e.kind === 'obstacle' ? '#ff1e42' : (e.kind === 'turbo' ? '#ffe600' : '#00f0ff');
+      ctx.fillStyle = 'rgba(15, 7, 32, 0.9)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(ex, e.y, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '22px sans-serif';
+      ctx.fillText(e.icon, ex, e.y + 1);
+      ctx.font = '700 10px "Rajdhani", sans-serif';
+      ctx.fillStyle = col;
+      ctx.fillText(e.label, ex, e.y - 30);
+    }
+
+    // Draw Sleigh
+    const sx = laneCenter(this.visualLane);
+    if (this.turboTimer > 0) {
+      // Nitro flame trail
+      ctx.fillStyle = 'rgba(255, 230, 0, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(sx - 18, sledY + 20);
+      ctx.lineTo(sx + 18, sledY + 20);
+      ctx.lineTo(sx, sledY + 54 + Math.sin(this.animTime * 30) * 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    const blink = this.invulnTimer > 0 && Math.floor(this.animTime * 16) % 2 === 0;
+    if (!blink) {
+      ctx.fillStyle = this.turboTimer > 0 ? 'rgba(255, 230, 0, 0.35)' : 'rgba(255, 0, 127, 0.32)';
+      ctx.strokeStyle = this.turboTimer > 0 ? '#ffe600' : '#00f0ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(sx - 28, sledY - 24, 56, 48, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '30px sans-serif';
+      ctx.fillText('🛷', sx, sledY + 1);
+    }
+
+    // Floating popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.popups.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = p.life / p.maxLife;
+      ctx.font = '700 17px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, sx, sledY - 40 - (1 - p.life / p.maxLife) * 34);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🛷 ¡Nueva carrera Vicefest! Escribe izquierda, centro, derecha, turbo, hielo o regalo.';
+    }
+  }
+}
+
+gameRegistry.register('game-08', Game08TrineoTurbo, {
+  title: 'Trineo Turbo',
+  subtitle: 'Vicefest',
+  icon: '🛷',
+  category: 'Arcade Canvas',
+  accent: 'cyan',
+  implemented: true,
+  chatMode: 'Palabras de carril, nitro y obstáculos sobre la autopista neón',
+  description: 'Acelera sobre la autopista de Vice City: el chat cambia carriles, dispara Nitro o lanza obstáculos y regalos.',
+  chatHint: 'Carriles: izquierda, centro, derecha · Boost: turbo, nitro · Pista: hielo, muro, regalo.',
+  keywords: ['izquierda', 'centro', 'derecha', 'turbo', 'hielo', 'regalo'],
+  instructions: [
+    '<strong>Conducción Compartida:</strong> Cambia de carril con palabras del chat (<em>izquierda, centro, derecha</em>) o teclas <strong>← → / A-D</strong>.',
+    '<strong>Turbo y Caos:</strong> Escribe <em>turbo, nitro, fuego</em> para acelerar y destrozar obstáculos, o <em>hielo, muro, regalo</em> para alterar la pista.',
+    '<strong>Meta:</strong> Alcanza los <strong>2.400 metros</strong> antes de que acabe el tiempo o las 3 vidas.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game09-fabrica-juguetes.js
+// ==========================================
+/**
+ * Minijuego 09: Fábrica de Juguetes Caótica (Conveyor Assembly · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Cinta transportadora navideña en Canvas contrarreloj.
+ * - Cada pedido exige asignar 3 elementos con palabras normales de #imarixu
+ *   (sin comandos ! ni /):
+ *   1. PIEZA (oso, robot, tren, cohete, dron, guitarra)
+ *   2. COLOR (rojo, cian, oro, rosa, verde, azul)
+ *   3. ACABADO (lazo, luz, brillo, turbo, sello, caja)
+ * - Cuando el chat escribe cada palabra correcta, el brazo robótico ensambla
+ *   la pieza sobre el paquete en movimiento (+30 pts; pedido completo +120 pts +3s).
+ */
+
+
+
+
+
+const G09_PIECES = [
+  { key: 'oso', label: 'OSO', icon: '🧸' },
+  { key: 'robot', label: 'ROBOT', icon: '🤖' },
+  { key: 'tren', label: 'TREN', icon: '🚂' },
+  { key: 'cohete', label: 'COHETE', icon: '🚀' },
+  { key: 'dron', label: 'DRON', icon: '🛸' },
+  { key: 'guitarra', label: 'GUITARRA', icon: '🎸' }
+];
+
+const G09_COLORS = [
+  { key: 'rojo', label: 'ROJO', hex: '#ff1e42' },
+  { key: 'cian', label: 'CIAN', hex: '#00f0ff' },
+  { key: 'oro', label: 'ORO', hex: '#ffe600' },
+  { key: 'rosa', label: 'ROSA', hex: '#ff007f' },
+  { key: 'verde', label: 'VERDE', hex: '#00e676' },
+  { key: 'azul', label: 'AZUL', hex: '#3b82f6' }
+];
+
+const G09_FINISHES = [
+  { key: 'lazo', label: 'LAZO', icon: '🎀' },
+  { key: 'luz', label: 'LUZ', icon: '💡' },
+  { key: 'brillo', label: 'BRILLO', icon: '✨' },
+  { key: 'turbo', label: 'TURBO', icon: '⚡' },
+  { key: 'sello', label: 'SELLO', icon: '🏷️' },
+  { key: 'caja', label: 'CAJA', icon: '📦' }
+];
+
+class Game09FabricaJuguetes extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 75;
+    this.targetOrders = 8;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._spawnNextOrder();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.delivered = 0;
+    this.missed = 0;
+    this.score = 0;
+    this.beltOffset = 0;
+    this.order = null;
+    this.crateX = 0.08; // 0..1 across belt
+    this.crateSpeed = 0.055; // fraction/sec
+    this.laserFlash = 0;
+    this.laserColor = '#00f0ff';
+    this.popups = [];
+    this.playerScores = new Map();
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">🏭 REGLAS</span>
+          <span>Ensambla <strong>${this.targetOrders} juguetes</strong> antes de que caigan de la cinta: el chat de <strong>#imarixu</strong> escribe la <strong>PIEZA</strong>, el <strong>COLOR</strong> y el <strong>ACABADO</strong> pedidos (+30 cada paso, +120 y +3s al completar).</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">ENTREGADOS</span>
+            <span class="chip-val green" data-role="delivered">0 / ${this.targetOrders}</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">FALLIDOS</span>
+            <span class="chip-val pink" data-role="missed">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">TIEMPO</span>
+            <span class="chip-val cyan" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-song-board ag-compact-board">
+          <div class="ag-board-meta">
+            <span class="ag-pill-pink">📋 PEDIDO EN CINTA</span>
+            <div class="ag-order-steps" data-role="order-steps"></div>
+          </div>
+        </div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">🏭 ¡Cinta en marcha! Escribe las 3 palabras del pedido en #imarixu.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-assist"><span>🦾</span> Ensamblar Paso</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elDelivered = q('delivered');
+    this.elScore = q('score');
+    this.elMissed = q('missed');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elOrderSteps = q('order-steps');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnAssist = q('btn-assist');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 280,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#130729');
+    grad.addColorStop(0.65, '#1f0c3a');
+    grad.addColorStop(1, '#0b0417');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    // Overhead robotic gantry rail
+    g.fillStyle = '#251a40';
+    g.fillRect(0, 26, width, 16);
+    g.fillStyle = '#00f0ff';
+    g.fillRect(0, 42, width, 3);
+
+    // Conveyor belt bed
+    const beltY = height * 0.72;
+    g.fillStyle = '#18132c';
+    g.fillRect(0, beltY, width, 34);
+    g.fillStyle = '#ff007f';
+    g.fillRect(0, beltY, width, 3);
+    g.fillStyle = '#ffe600';
+    g.fillRect(0, beltY + 32, width, 3);
+
+    // Delivery chute on right
+    g.fillStyle = 'rgba(0, 230, 118, 0.2)';
+    g.fillRect(width - 54, beltY - 88, 54, 88);
+    g.strokeStyle = '#00e676';
+    g.lineWidth = 2;
+    g.strokeRect(width - 54, beltY - 88, 54, 88);
+
+    this._bgCache = bg;
+  }
+
+  _bindEvents() {
+    this.scope.on(this.btnAssist, 'click', () => {
+      if (this.phase !== 'playing' || !this.order) return;
+      this.audio.playClick();
+      if (!this.order.hasPiece) this._applyStep('piece', 'Streamer', '#00f0ff', null);
+      else if (!this.order.hasColor) this._applyStep('color', 'Streamer', '#ffe600', null);
+      else if (!this.order.hasFinish) this._applyStep('finish', 'Streamer', '#ff007f', null);
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing' || !this.order) return;
+      let matchedAny = false;
+
+      if (!this.order.hasPiece && payload.words.includes(this.order.piece.key)) {
+        this._applyStep('piece', payload.displayName, payload.userColor, payload);
+        matchedAny = true;
+      }
+      if (this.order && !this.order.hasColor && payload.words.includes(this.order.color.key)) {
+        this._applyStep('color', payload.displayName, payload.userColor, payload);
+        matchedAny = true;
+      }
+      if (this.order && !this.order.hasFinish && payload.words.includes(this.order.finish.key)) {
+        this._applyStep('finish', payload.displayName, payload.userColor, payload);
+        matchedAny = true;
+      }
+
+      if (!matchedAny) {
+        // Check if viewer wrote another toy/color word -> fun chaotic sticker +5
+        const isFactoryWord = payload.words.some((w) =>
+          G09_PIECES.some((p) => p.key === w) ||
+          G09_COLORS.some((c) => c.key === w) ||
+          G09_FINISHES.some((f) => f.key === w)
+        );
+        if (isFactoryWord) {
+          this._award(payload.displayName, payload.userColor, 5);
+          this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '🎨 CAOS +5', accent: 'pink' });
+          this._addPopup(`🎨 ${payload.primaryWord.toUpperCase()}?`, '#ff66b2');
+          this._renderLeaderboard();
+        }
+      }
+    });
+  }
+
+  _spawnNextOrder() {
+    const piece = G09_PIECES[Math.floor(Math.random() * G09_PIECES.length)];
+    const color = G09_COLORS[Math.floor(Math.random() * G09_COLORS.length)];
+    const finish = G09_FINISHES[Math.floor(Math.random() * G09_FINISHES.length)];
+
+    this.order = {
+      piece,
+      color,
+      finish,
+      hasPiece: false,
+      hasColor: false,
+      hasFinish: false
+    };
+    this.crateX = 0.08;
+    this.crateSpeed = Math.min(0.095, 0.052 + this.delivered * 0.005);
+
+    this.updateChatContext({
+      chatHint: `Ensambla este pedido escribiendo: ${piece.key}, ${color.key} y ${finish.key}.`,
+      keywords: [piece.key, color.key, finish.key],
+      simPhrases: [piece.key, color.key, finish.key, `${piece.key} ${color.key}`, `${color.key} ${finish.key}`]
+    });
+
+    this._renderOrderSteps();
+    this._updateHUD();
+  }
+
+  _applyStep(step, user, userColor, payload) {
+    if (!this.order) return;
+    let label = '';
+    let col = '#00f0ff';
+
+    if (step === 'piece') {
+      this.order.hasPiece = true;
+      label = `${this.order.piece.icon} ${this.order.piece.label}`;
+      col = '#00f0ff';
+    } else if (step === 'color') {
+      this.order.hasColor = true;
+      label = `🎨 ${this.order.color.label}`;
+      col = this.order.color.hex;
+    } else if (step === 'finish') {
+      this.order.hasFinish = true;
+      label = `${this.order.finish.icon} ${this.order.finish.label}`;
+      col = '#ffe600';
+    }
+
+    this.laserFlash = 0.35;
+    this.laserColor = col;
+    this._award(user, userColor, 30);
+    this.audio.playTone(740, 'triangle', 0.08, 0, 0.28);
+    this._addPopup(label, col);
+    if (payload) {
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: `${label} +30`, accent: 'cyan' });
+    }
+
+    this._renderOrderSteps();
+    this._renderLeaderboard();
+
+    if (this.order.hasPiece && this.order.hasColor && this.order.hasFinish) {
+      this.delivered++;
+      this.timeLeft = Math.min(this.duration, this.timeLeft + 3);
+      this._award(user, userColor, 120);
+      this.audio.playCorrect();
+      this.confetti.blast(40);
+      this._addPopup('📦 ¡ENTREGADO +120!', '#00e676');
+      if (this.elStatus) {
+        this.elStatus.textContent = `🎉 ¡Pedido #${this.delivered} completado por ${user} (+120 pts · +3s)!`;
+      }
+      if (this.delivered >= this.targetOrders) {
+        this._finishFactory(true);
+      } else {
+        this._spawnNextOrder();
+      }
+    }
+    this._updateHUD();
+  }
+
+  _renderOrderSteps() {
+    if (!this.elOrderSteps || !this.order) return;
+    const o = this.order;
+    this.elOrderSteps.innerHTML = `
+      <span class="ag-pill-${o.hasPiece ? 'gold' : 'cyan'}">${o.hasPiece ? '✅' : '1️⃣'} ${o.piece.icon} ${o.piece.label}</span>
+      <span class="ag-pill-${o.hasColor ? 'gold' : 'cyan'}">${o.hasColor ? '✅' : '2️⃣'} 🎨 ${o.color.label}</span>
+      <span class="ag-pill-${o.hasFinish ? 'gold' : 'cyan'}">${o.hasFinish ? '✅' : '3️⃣'} ${o.finish.icon} ${o.finish.label}</span>
+    `;
+  }
+
+  _award(name, color, pts) {
+    this.score += pts;
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _addPopup(text, color) {
+    if (this.popups.length > (perfManager.isFluid() ? 8 : 16)) this.popups.shift();
+    this.popups.push({ text, color, x: this.crateX, life: 1.2, maxLife: 1.2 });
+  }
+
+  _updateHUD() {
+    if (this.elDelivered) this.elDelivered.textContent = `${this.delivered} / ${this.targetOrders}`;
+    if (this.elScore) this.elScore.textContent = String(this.score);
+    if (this.elMissed) this.elMissed.textContent = String(this.missed);
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">🧝 Elfos maestros: escribe pieza, color y acabado...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishFactory(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Elfos de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏭 ¡PRODUCCIÓN COMPLETADA! ${this.delivered} juguetes listos · Elfo MVP: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: this.score, avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `⏰ Turno finalizado: ${this.delivered}/${this.targetOrders} entregados. Pulsa Reiniciar.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    if (this.laserFlash > 0) this.laserFlash = Math.max(0, this.laserFlash - dt);
+
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    const beltY = height * 0.72;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        const pct = (this.timeLeft / this.duration) * 100;
+        this.elTimerFill.style.width = `${pct}%`;
+        this.elTimerFill.classList.toggle('is-urgent', pct < 25);
+      }
+
+      this.beltOffset = (this.beltOffset + dt * 95) % 36;
+      this.crateX += this.crateSpeed * dt;
+
+      if (this.crateX >= 0.89) {
+        // Missed incomplete crate!
+        this.missed++;
+        this.audio.playWrong();
+        this._addPopup('❌ INCOMPLETO!', '#ff1e42');
+        if (this.elStatus) this.elStatus.textContent = '⚠️ ¡Un juguete cayó sin terminar! Nuevo pedido en la cinta.';
+        this._spawnNextOrder();
+      }
+
+      if (this.timeLeft <= 0) {
+        this._finishFactory(false);
+      }
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    // Moving conveyor rollers
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+    for (let x = this.beltOffset - 36; x < width; x += 36) {
+      ctx.fillRect(x, beltY + 12, 16, 8);
+    }
+
+    // Draw moving toy crate & robotic assembler arm above it
+    const cx = this.crateX * width;
+    const crateW = 104;
+    const crateH = 82;
+    const cy = beltY - crateH * 0.5;
+
+    // Overhead arm sliding to follow crate
+    ctx.strokeStyle = '#9aa8cc';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(cx, 44);
+    ctx.lineTo(cx, cy - crateH * 0.5 - 24);
+    ctx.stroke();
+
+    ctx.fillStyle = '#00f0ff';
+    ctx.fillRect(cx - 14, cy - crateH * 0.5 - 30, 28, 12);
+
+    // Assembly laser beam when chat assigns a part
+    if (this.laserFlash > 0) {
+      ctx.globalAlpha = this.laserFlash / 0.35;
+      ctx.strokeStyle = this.laserColor;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - crateH * 0.5 - 18);
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Toy Crate body
+    const o = this.order;
+    const fillCol = o && o.hasColor ? o.color.hex : '#261a44';
+    ctx.fillStyle = fillCol;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(cx - crateW * 0.5, cy - crateH * 0.5, crateW, crateH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (o) {
+      ctx.font = '32px sans-serif';
+      ctx.fillText(o.hasPiece ? o.piece.icon : '❓', cx, cy - 4);
+      if (o.hasFinish) {
+        ctx.font = '22px sans-serif';
+        ctx.fillText(o.finish.icon, cx + 34, cy - 28);
+      }
+      const doneCount = (o.hasPiece ? 1 : 0) + (o.hasColor ? 1 : 0) + (o.hasFinish ? 1 : 0);
+      ctx.font = '700 11px "Rajdhani", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${doneCount}/3 LISTO`, cx, cy + 28);
+    }
+
+    // Popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.popups.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = p.life / p.maxLife;
+      ctx.font = '700 16px "Luckiest Guy", sans-serif';
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x * width, cy - 60 - (1 - p.life / p.maxLife) * 32);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  reset() {
+    this._resetState();
+    this._spawnNextOrder();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '🏭 ¡Nueva jornada en la fábrica! Escribe pieza, color y acabado en #imarixu.';
+    }
+  }
+}
+
+gameRegistry.register('game-09', Game09FabricaJuguetes, {
+  title: 'Fábrica de Juguetes',
+  subtitle: 'Caótica',
+  icon: '🏭',
+  category: 'Estrategia',
+  accent: 'gold',
+  implemented: true,
+  chatMode: 'Palabras de pieza, color y acabado ensamblan juguetes en la cinta',
+  description: 'Cinta de producción contrarreloj donde el chat asigna piezas, colores y acabados para completar pedidos.',
+  chatHint: 'Escribe la PIEZA, COLOR y ACABADO del pedido activo para ensamblar el juguete.',
+  keywords: ['oso', 'robot', 'rojo', 'cian', 'lazo', 'brillo'],
+  instructions: [
+    '<strong>Lee el Pedido en Cinta:</strong> Cada caja pide 3 palabras exactas: una <strong>Pieza</strong>, un <strong>Color</strong> y un <strong>Acabado</strong>.',
+    '<strong>Ensamblaje por Chat (#imarixu):</strong> Cada palabra correcta dispara el brazo láser (+30 pts); completar las 3 entrega el juguete (+120 pts y +3s).',
+    '<strong>Meta:</strong> Entrega <strong>8 juguetes</strong> antes de que acabe el turno.'
+  ]
+});
+
+
+// ==========================================
+// MODULE: js/modules/games/game10-copos-malditos.js
+// ==========================================
+/**
+ * Minijuego 10: Esquiva los Copos Malditos (Chat-Mutated Dodge Arena · 60 FPS)
+ * ---------------------------------------------------------------------------
+ * - Sobrevive 60 segundos esquivando copos malditos (ratón/táctil o WASD/←→↑↓).
+ * - Las palabras escritas en #imarixu (sin comandos ! ni /) mutan la arena en vivo:
+ *   * TAMAÑO: gigante / grande / mega (1.6x) vs mini / pequeno / micro (0.6x)
+ *   * GRAVEDAD: gravedad / pesado / rapido (1.65x) vs flotar / luna / lento (0.5x)
+ *   * PATRÓN: espiral / zigzag / rebote / lluvia / calma (estrella dorada)
+ */
+
+
+
+
+
+const G10_BIG = new Set(['gigante', 'grande', 'enorme', 'mega', 'gordo', 'titan']);
+const G10_MINI = new Set(['mini', 'pequeno', 'chico', 'micro', 'enano', 'diminuto']);
+const G10_HEAVY = new Set(['gravedad', 'pesado', 'rapido', 'plomo', 'caida', 'turbo', 'veloz']);
+const G10_FLOAT = new Set(['flotar', 'luna', 'lento', 'suave', 'pluma', 'espacio', 'baja']);
+const G10_SPIRAL = new Set(['espiral', 'remolino', 'giro', 'vortex', 'torbellino']);
+const G10_ZIGZAG = new Set(['zigzag', 'rayo', 'vibora', 'ondas', 'curva']);
+const G10_BOUNCE = new Set(['rebote', 'caos', 'locura', 'pinball', 'rebotar']);
+const G10_RAIN = new Set(['lluvia', 'recto', 'tormenta', 'ventisca', 'granizo']);
+const G10_CALM = new Set(['calma', 'escudo', 'estrella', 'ayuda', 'oro', 'paz']);
+
+class Game10CoposMalditos extends BaseMinigame {
+  mount() {
+    super.mount();
+    this.duration = 60;
+    this._resetState();
+    this._buildUI();
+    this._setupCanvas();
+    this._bindEvents();
+    this._syncChatContext();
+    this.startLoop((dt) => this._tickAndRender(dt));
+  }
+
+  _resetState() {
+    this.phase = 'playing'; // playing | won | lost
+    this.timeLeft = this.duration;
+    this.lives = 3;
+    this.score = 0;
+    this.invulnTimer = 0;
+    this.sizeScale = 1.0;
+    this.gravityScale = 1.0;
+    this.pattern = 'lluvia'; // lluvia | zigzag | espiral | rebote
+    this.windX = 0;
+    this.mutatorTimer = 0;
+
+    this.px = 0.5;
+    this.py = 0.78;
+    this.targetX = 0.5;
+    this.targetY = 0.78;
+    this.keys = { up: false, down: false, left: false, right: false };
+
+    this.flakes = [];
+    this.stars = [];
+    this.playerScores = new Map();
+    this.spawnTimer = 0.4;
+    this.starTimer = 5.0;
+    this.spiralAngle = 0;
+    this.animTime = 0;
+  }
+
+  _buildUI() {
+    this.container.innerHTML = `
+      <div class="ag-shell">
+        <div class="ag-rules-strip">
+          <span class="ag-rules-badge">❄️ REGLAS</span>
+          <span>Esquiva durante <strong>${this.duration}s</strong> (<strong>ratón / WASD / flechas</strong>). El chat de <strong>#imarixu</strong> muta <strong>Tamaño</strong> (<em>gigante/mini</em>), <strong>Gravedad</strong> (<em>pesado/luna</em>) y <strong>Patrón</strong> (<em>espiral, zigzag, rebote, calma</em>).</span>
+        </div>
+
+        <div class="ag-hud-row">
+          <div class="arcade-hud-chip">
+            <span class="chip-label">VIDAS</span>
+            <span class="chip-val pink" data-role="lives">❤️❤️❤️</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">MUTADORES ACTIVOS</span>
+            <span class="chip-val cyan" data-role="mutators">1.0x · LLUVIA</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">PUNTOS</span>
+            <span class="chip-val gold" data-role="score">0</span>
+          </div>
+          <div class="arcade-hud-chip">
+            <span class="chip-label">SOBREVIVIR</span>
+            <span class="chip-val green" data-role="timer">${this.duration}s</span>
+          </div>
+        </div>
+
+        <div class="ag-timer-bar"><div class="ag-timer-fill" data-role="timer-fill"></div></div>
+
+        <div class="ag-canvas-wrap ag-canvas-tall" data-role="canvas-wrap"></div>
+
+        <div class="ag-status-line" data-role="status">❄️ ¡Sobrevive a los copos malditos! El chat puede mutar tamaño, gravedad y patrón en vivo.</div>
+
+        <div class="ag-bottom-bar">
+          <div class="ag-actions-group">
+            <button type="button" class="fn-btn fn-btn-cyan" data-role="btn-pattern"><span>🌀</span> Cambiar Patrón</button>
+            <button type="button" class="fn-btn fn-btn-gold" data-role="btn-star"><span>⭐</span> Soltar Estrella</button>
+          </div>
+          <div class="ag-mini-leaderboard" data-role="leaderboard"></div>
+        </div>
+      </div>
+    `;
+
+    const q = (r) => this.container.querySelector(`[data-role="${r}"]`);
+    this.elLives = q('lives');
+    this.elMutators = q('mutators');
+    this.elScore = q('score');
+    this.elTimer = q('timer');
+    this.elTimerFill = q('timer-fill');
+    this.elStatus = q('status');
+    this.elLeaderboard = q('leaderboard');
+    this.btnPattern = q('btn-pattern');
+    this.btnStar = q('btn-star');
+  }
+
+  _setupCanvas() {
+    const wrap = this.container.querySelector('[data-role="canvas-wrap"]');
+    this._bgCache = null;
+    this.canvasCtrl = this.createResponsiveCanvas(wrap, {
+      minHeight: 330,
+      alpha: false,
+      onResize: ({ width, height }) => this._bakeBg(width, height)
+    });
+    const { width, height } = this.canvasCtrl.getSize();
+    this._bakeBg(width, height);
+    this.scope.addCleanup(() => {
+      if (this._bgCache) {
+        this._bgCache.width = 0;
+        this._bgCache.height = 0;
+        this._bgCache = null;
+      }
+    });
+  }
+
+  _bakeBg(width, height) {
+    const bg = this._bgCache || document.createElement('canvas');
+    bg.width = Math.max(1, width);
+    bg.height = Math.max(1, height);
+    const g = bg.getContext('2d');
+    if (!g) return;
+
+    const grad = g.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#07112b');
+    grad.addColorStop(0.55, '#130b33');
+    grad.addColorStop(1, '#090314');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, width, height);
+
+    g.strokeStyle = 'rgba(0, 240, 255, 0.08)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = 0; x < width; x += 50) { g.moveTo(x, 0); g.lineTo(x, height); }
+    for (let y = 0; y < height; y += 50) { g.moveTo(0, y); g.lineTo(width, y); }
+    g.stroke();
+
+    this._bgCache = bg;
+  }
+
+  _syncChatContext() {
+    this.updateChatContext({
+      chatHint: 'Tamaño: gigante, mini · Gravedad: pesado, luna · Patrón: espiral, zigzag, rebote, calma.',
+      keywords: ['gigante', 'mini', 'luna', 'pesado', 'espiral', 'zigzag', 'rebote', 'calma'],
+      simPhrases: ['gigante', 'mini', 'luna flotar', 'pesado rapido', 'espiral', 'zigzag', 'rebote', 'calma estrella']
+    });
+  }
+
+  _bindEvents() {
+    const canvas = this.canvasCtrl.canvas;
+
+    const movePointer = (clientX, clientY) => {
+      if (this.phase !== 'playing') return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      this.targetX = Math.max(0.05, Math.min(0.95, (clientX - rect.left) / rect.width));
+      this.targetY = Math.max(0.08, Math.min(0.92, (clientY - rect.top) / rect.height));
+    };
+
+    this.scope.on(canvas, 'mousemove', (e) => movePointer(e.clientX, e.clientY));
+    this.scope.on(canvas, 'touchmove', (e) => {
+      if (e.touches && e.touches[0]) movePointer(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+
+    this.scope.on(window, 'keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') this.keys.left = true;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') this.keys.right = true;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') this.keys.up = true;
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') this.keys.down = true;
+    });
+    this.scope.on(window, 'keyup', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') this.keys.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') this.keys.right = false;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') this.keys.up = false;
+      if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') this.keys.down = false;
+    });
+
+    this.scope.on(this.btnPattern, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      const order = ['lluvia', 'zigzag', 'espiral', 'rebote'];
+      this.pattern = order[(order.indexOf(this.pattern) + 1) % order.length];
+      this.mutatorTimer = 8;
+      this._updateHUD();
+    });
+
+    this.scope.on(this.btnStar, 'click', () => {
+      if (this.phase !== 'playing') return;
+      this.audio.playClick();
+      this._spawnStar();
+    });
+
+    this.scope.onChatEvent((payload) => {
+      if (this.phase !== 'playing') return;
+      this._handleChatMutation(payload);
+    });
+  }
+
+  _handleChatMutation(payload) {
+    let applied = null;
+    let accent = 'cyan';
+
+    if (payload.words.some((w) => G10_BIG.has(w))) {
+      this.sizeScale = 1.6;
+      this.mutatorTimer = 7;
+      applied = '❄️ COPOS GIGANTES (1.6x)';
+      accent = 'pink';
+    } else if (payload.words.some((w) => G10_MINI.has(w))) {
+      this.sizeScale = 0.6;
+      this.mutatorTimer = 7;
+      applied = '✨ COPOS MINI (0.6x)';
+      accent = 'cyan';
+    } else if (payload.words.some((w) => G10_HEAVY.has(w))) {
+      this.gravityScale = 1.65;
+      this.mutatorTimer = 7;
+      applied = '⬇️ GRAVEDAD ALTA (1.65x)';
+      accent = 'pink';
+    } else if (payload.words.some((w) => G10_FLOAT.has(w))) {
+      this.gravityScale = 0.5;
+      this.mutatorTimer = 7;
+      applied = '🌙 GRAVEDAD LUNAR (0.5x)';
+      accent = 'cyan';
+    } else if (payload.words.some((w) => G10_SPIRAL.has(w))) {
+      this.pattern = 'espiral';
+      this.mutatorTimer = 8;
+      applied = '🌀 PATRÓN ESPIRAL';
+      accent = 'pink';
+    } else if (payload.words.some((w) => G10_ZIGZAG.has(w))) {
+      this.pattern = 'zigzag';
+      this.mutatorTimer = 8;
+      applied = '⚡ PATRÓN ZIGZAG';
+      accent = 'gold';
+    } else if (payload.words.some((w) => G10_BOUNCE.has(w))) {
+      this.pattern = 'rebote';
+      this.mutatorTimer = 8;
+      applied = '🪩 PATRÓN REBOTE';
+      accent = 'pink';
+    } else if (payload.words.some((w) => G10_RAIN.has(w))) {
+      this.pattern = 'lluvia';
+      this.mutatorTimer = 8;
+      applied = '🌧️ PATRÓN LLUVIA';
+      accent = 'cyan';
+    } else if (payload.words.some((w) => G10_CALM.has(w))) {
+      this.gravityScale = 0.65;
+      this.sizeScale = 0.8;
+      this.mutatorTimer = 6;
+      this._spawnStar();
+      applied = '⭐ ESTRELLA + CALMA';
+      accent = 'gold';
+    } else {
+      // Any other normal word adds subtle wind drift
+      this.windX = (Math.random() - 0.5) * 140;
+      this._award(payload.displayName, payload.userColor, 10);
+      this.markChatHit(payload, { matchedWords: [payload.primaryWord], tag: '💨 VIENTO', accent: 'cyan' });
+      this._renderLeaderboard();
+      return;
+    }
+
+    this._award(payload.displayName, payload.userColor, 25);
+    this.audio.playTone(accent === 'pink' ? 480 : 760, 'triangle', 0.08, 0, 0.26);
+    this.markChatHit(payload, { matchedWords: payload.words.slice(0, 2), tag: applied, accent });
+    if (this.elStatus) {
+      this.elStatus.textContent = `${applied} activado por ${payload.displayName}!`;
+    }
+    this._updateHUD();
+    this._renderLeaderboard();
+  }
+
+  _spawnFlake() {
+    const { width, height } = this.canvasCtrl.getSize();
+    const maxFlakes = perfManager.isFluid() ? 22 : 38;
+    if (this.flakes.length >= maxFlakes) this.flakes.shift();
+
+    const baseR = 11 + Math.random() * 5;
+    if (this.pattern === 'espiral') {
+      this.spiralAngle += 0.65;
+      const spd = 115 * this.gravityScale;
+      this.flakes.push({
+        x: width * 0.5,
+        y: 26,
+        vx: Math.cos(this.spiralAngle) * spd,
+        vy: Math.abs(Math.sin(this.spiralAngle)) * spd + 65 * this.gravityScale,
+        r: baseR,
+        phase: this.spiralAngle,
+        bounces: 0,
+        color: '#ff007f'
+      });
+    } else if (this.pattern === 'rebote') {
+      this.flakes.push({
+        x: 30 + Math.random() * (width - 60),
+        y: -14,
+        vx: (Math.random() < 0.5 ? -1 : 1) * (95 + Math.random() * 65),
+        vy: (105 + Math.random() * 55) * this.gravityScale,
+        r: baseR,
+        phase: Math.random() * 6,
+        bounces: 2,
+        color: '#ffe600'
+      });
+    } else {
+      this.flakes.push({
+        x: 20 + Math.random() * (width - 40),
+        y: -16,
+        vx: this.windX * 0.35,
+        vy: (125 + Math.random() * 75) * this.gravityScale,
+        r: baseR,
+        phase: Math.random() * Math.PI * 2,
+        bounces: 0,
+        color: this.pattern === 'zigzag' ? '#00f0ff' : '#d6f5ff'
+      });
+    }
+  }
+
+  _spawnStar() {
+    const { width, height } = this.canvasCtrl.getSize();
+    if (this.stars.length >= 3) return;
+    this.stars.push({
+      x: 50 + Math.random() * (width - 100),
+      y: 70 + Math.random() * (height - 130),
+      life: 9.0
+    });
+  }
+
+  _award(name, color, pts) {
+    const key = name.toLowerCase();
+    const cur = this.playerScores.get(key) || { name, color: color || '#00f0ff', score: 0 };
+    cur.score += pts;
+    cur.name = name;
+    this.playerScores.set(key, cur);
+  }
+
+  _updateHUD() {
+    if (this.elLives) this.elLives.textContent = this.lives > 0 ? '❤️'.repeat(this.lives) : '💀';
+    if (this.elScore) this.elScore.textContent = String(Math.floor(this.score));
+    if (this.elMutators) {
+      this.elMutators.textContent = `T:${this.sizeScale.toFixed(1)}x · G:${this.gravityScale.toFixed(1)}x · ${this.pattern.toUpperCase()}`;
+    }
+  }
+
+  _renderLeaderboard() {
+    if (!this.elLeaderboard) return;
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score).slice(0, 4);
+    if (top.length === 0) {
+      this.elLeaderboard.innerHTML = '<span class="ag-lb-empty">❄️ Mutadores del chat: gigante, mini, luna, espiral...</span>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉', '⭐'];
+    this.elLeaderboard.innerHTML = top.map((p, i) => `
+      <span class="ag-lb-chip">
+        <span>${medals[i] || '⭐'}</span>
+        <strong style="color:${this.chat.escapeHtml(p.color)}">${this.chat.escapeHtml(p.name)}</strong>
+        <span class="ag-lb-pts">${p.score}</span>
+      </span>
+    `).join('');
+  }
+
+  _finishSurvival(won) {
+    this.phase = won ? 'won' : 'lost';
+    const top = Array.from(this.playerScores.values()).sort((a, b) => b.score - a.score)[0];
+    const mvp = top ? top.name : 'Chat de #imarixu';
+    if (won) {
+      if (this.elStatus) this.elStatus.textContent = `🏆 ¡SOBREVIVISTE LOS ${this.duration}s! Puntos: ${Math.floor(this.score)} · Arquitecto del caos: ${mvp}`;
+      this.triggerVictory({ winner: mvp, score: Math.floor(this.score), avgSpeed: '0.8' });
+    } else {
+      this.audio.playWrong();
+      if (this.elStatus) this.elStatus.textContent = `❄️ ¡Congelado! Aguantaste ${(this.duration - this.timeLeft).toFixed(1)}s (${Math.floor(this.score)} pts). Pulsa Reiniciar.`;
+    }
+  }
+
+  _tickAndRender(dt) {
+    this.animTime += dt;
+    const { ctx } = this.canvasCtrl;
+    const { width, height } = this.canvasCtrl.getSize();
+    if (!ctx) return;
+
+    if (this.phase === 'playing') {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+      this.score += dt * 12;
+      if (this.elTimer) this.elTimer.textContent = `${Math.ceil(this.timeLeft)}s`;
+      if (this.elTimerFill) {
+        const pct = (this.timeLeft / this.duration) * 100;
+        this.elTimerFill.style.width = `${pct}%`;
+      }
+
+      if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+      if (this.mutatorTimer > 0) {
+        this.mutatorTimer = Math.max(0, this.mutatorTimer - dt);
+        if (this.mutatorTimer === 0) {
+          this.sizeScale = 1.0;
+          this.gravityScale = 1.0;
+          this.windX = 0;
+        }
+      }
+
+      // Keyboard movement
+      const kSpd = 0.78 * dt;
+      if (this.keys.left) this.targetX = Math.max(0.05, this.targetX - kSpd);
+      if (this.keys.right) this.targetX = Math.min(0.95, this.targetX + kSpd);
+      if (this.keys.up) this.targetY = Math.max(0.08, this.targetY - kSpd);
+      if (this.keys.down) this.targetY = Math.min(0.92, this.targetY + kSpd);
+
+      this.px += (this.targetX - this.px) * Math.min(1, dt * 14);
+      this.py += (this.targetY - this.py) * Math.min(1, dt * 14);
+
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this._spawnFlake();
+        this.spawnTimer = this.pattern === 'espiral' ? 0.26 : 0.34;
+      }
+
+      this.starTimer -= dt;
+      if (this.starTimer <= 0) {
+        this.starTimer = 6.5;
+        this._spawnStar();
+      }
+
+      const playerX = this.px * width;
+      const playerY = this.py * height;
+      const playerR = 16;
+
+      // Update collectibles
+      for (let i = this.stars.length - 1; i >= 0; i--) {
+        const st = this.stars[i];
+        st.life -= dt;
+        if (st.life <= 0) {
+          this.stars.splice(i, 1);
+          continue;
+        }
+        if (Math.hypot(st.x - playerX, st.y - playerY) < playerR + 18) {
+          this.score += 100;
+          this.audio.playCorrect();
+          this.stars.splice(i, 1);
+        }
+      }
+
+      // Update cursed flakes
+      for (let i = this.flakes.length - 1; i >= 0; i--) {
+        const f = this.flakes[i];
+        const effR = f.r * this.sizeScale;
+        const zig = this.pattern === 'zigzag' ? Math.sin(this.animTime * 6 + f.phase) * 165 : 0;
+        f.x += (f.vx + zig) * dt;
+        f.y += f.vy * dt;
+
+        if (f.bounces > 0 && (f.x < effR || f.x > width - effR)) {
+          f.vx *= -1;
+          f.x = Math.max(effR, Math.min(width - effR, f.x));
+          f.bounces--;
+        }
+
+        if (f.y > height + 36 || f.x < -60 || f.x > width + 60) {
+          this.flakes.splice(i, 1);
+          continue;
+        }
+
+        if (this.invulnTimer <= 0 && Math.hypot(f.x - playerX, f.y - playerY) < playerR + effR * 0.78) {
+          this.lives--;
+          this.invulnTimer = 1.5;
+          this.audio.playWrong();
+          this.flakes.splice(i, 1);
+          if (this.lives <= 0) {
+            this._finishSurvival(false);
+            break;
+          }
+        }
+      }
+
+      if (this.timeLeft <= 0 && this.phase === 'playing') {
+        this._finishSurvival(true);
+      }
+      this._updateHUD();
+    }
+
+    if (this._bgCache) ctx.drawImage(this._bgCache, 0, 0, width, height);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Draw Stars
+    for (const st of this.stars) {
+      ctx.fillStyle = 'rgba(255, 230, 0, 0.22)';
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, 20 + Math.sin(this.animTime * 6) * 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '24px sans-serif';
+      ctx.fillText('⭐', st.x, st.y + 1);
+    }
+
+    // Draw Cursed Snowflakes
+    for (const f of this.flakes) {
+      const effR = f.r * this.sizeScale;
+      ctx.fillStyle = 'rgba(20, 8, 40, 0.82)';
+      ctx.strokeStyle = f.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, effR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = `${Math.max(12, Math.round(effR * 1.25))}px sans-serif`;
+      ctx.fillText('❄️', f.x, f.y + 1);
+    }
+
+    // Draw Player Core
+    const px = this.px * width;
+    const py = this.py * height;
+    const blink = this.invulnTimer > 0 && Math.floor(this.animTime * 16) % 2 === 0;
+    if (!blink) {
+      ctx.fillStyle = 'rgba(0, 240, 255, 0.28)';
+      ctx.strokeStyle = '#ffe600';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(px, py, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '24px sans-serif';
+      ctx.fillText('🎅', px, py + 1);
+    }
+  }
+
+  reset() {
+    this._resetState();
+    this._updateHUD();
+    this._renderLeaderboard();
+    if (this.elStatus) {
+      this.elStatus.textContent = '❄️ ¡Nueva partida! El chat muta tamaño, gravedad y patrón en tiempo real.';
+    }
+  }
+}
+
+gameRegistry.register('game-10', Game10CoposMalditos, {
+  title: 'Esquiva los Copos',
+  subtitle: 'Malditos',
+  icon: '❄️',
+  category: 'Supervivencia',
+  accent: 'pink',
+  implemented: true,
+  chatMode: 'Palabras del chat mutan tamaño, gravedad y patrón de los copos',
+  description: 'Arena de esquiva contrarreloj donde el chat modifica el tamaño, la gravedad y el patrón de los copos malditos.',
+  chatHint: 'Tamaño: gigante, mini · Gravedad: pesado, luna · Patrón: espiral, zigzag, rebote, calma.',
+  keywords: ['gigante', 'mini', 'luna', 'pesado', 'espiral', 'zigzag', 'rebote', 'calma'],
+  instructions: [
+    '<strong>Esquiva 60 Segundos:</strong> Muévete con el ratón, pantalla táctil o <strong>WASD / Flechas</strong> y recoge estrellas doradas (+100 pts).',
+    '<strong>El Chat Muta la Física:</strong> Escribe <em>gigante/mini</em> (tamaño), <em>pesado/luna</em> (gravedad) o <em>espiral/zigzag/rebote/calma</em> (patrón).',
+    '<strong>Sin Comandos:</strong> Solo texto normal en <strong>#imarixu</strong> para controlar el caos invernal.'
+  ]
+});
+
+
+// ==========================================
 // MODULE: js/main.js
 // ==========================================
 /**
